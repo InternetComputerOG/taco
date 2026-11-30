@@ -1,0 +1,23 @@
+name: board
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  board:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      # No test is skipped: every test that needs herdr, gh or a git identity
+      # stubs or sets it itself, so the whole suite runs here.
+      - run: go test ./...
+      # Run from outside the checkout: inside it, taco dispatches to
+      # .claude/project.json's pin, which a fresh runner has not installed.
+      - run: go build -o "$RUNNER_TEMP/taco" ./cmd/taco
+      - run: env -C "$RUNNER_TEMP" "$RUNNER_TEMP/taco" check-install --from "$GITHUB_WORKSPACE"

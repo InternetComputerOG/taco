@@ -1,0 +1,455 @@
+{
+  "files": [
+    ".claude/agents/verifier.md",
+    ".claude/harness-spec.md",
+    ".claude/output-styles/architect.md",
+    ".claude/output-styles/executive.md",
+    ".claude/rules/harness.md",
+    ".claude/skills/architect/SKILL.md",
+    ".claude/skills/architect/references/implementation-doc.md",
+    ".claude/skills/architect/references/review-and-refresh.md",
+    ".claude/skills/executive/SKILL.md",
+    ".claude/skills/executive/references/ends.md",
+    ".claude/skills/executive/references/groups.md",
+    ".claude/skills/executive/references/loops.md",
+    ".claude/skills/executive/references/units.md",
+    ".claude/skills/implement/SKILL.md",
+    ".claude/skills/implement/references/research.md",
+    ".claude/skills/implement/references/stage-failures.md",
+    ".claude/skills/onboard/SKILL.md",
+    ".claude/skills/onboard/references/steps.md",
+    ".claude/skills/request-review-and-refresh/SKILL.md",
+    ".claude/skills/settle/SKILL.md",
+    ".claude/skills/settle/references/phase-mark.md",
+    ".claude/skills/settle/references/readiness-report.md",
+    ".claude/skills/settle/references/verdicts.md",
+    ".claude/skills/update/SKILL.md"
+  ],
+  "allow": [
+    "Bash(.claude/scripts/*)",
+    "Bash(bash .claude/scripts/*)",
+    "Bash(sh .claude/scripts/*)",
+    "Bash(taco:*)",
+    "Bash(git:*)",
+    "Bash(gh:*)",
+    "Bash(herdr:*)",
+    "Bash(npm:*)",
+    "Bash(npx:*)",
+    "Bash(node:*)",
+    "Bash(jq:*)",
+    "Read(~/.claude/projects/**)",
+    "Write(.claude/customizations.md)",
+    "Edit(.claude/customizations.md)",
+    "WebSearch",
+    "WebFetch",
+    "mcp__claude_ai_Exa__*"
+  ],
+  "deny": [],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook baseline || exit 0"
+          }
+        ]
+      }
+    ],
+    "Setup": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "InstructionsLoaded": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook guard-shell || exit 2"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook guard-writes || exit 2"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "MessageDisplay": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "TaskCreated": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "TaskCompleted": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "TeammateIdle": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook stop-gate",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "ConfigChange": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "CwdChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "DirectoryAdded": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "WorktreeRemove": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreModelSwitch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostModelSwitch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Elicitation": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "ElicitationResult": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook log",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "payload": "704a3503230b5452201cdc6acb24cccd7f8d3b4d",
+  "hashes": {
+    ".claude/agents/verifier.md": "068a127c552f3dfe0db137693033c9cd59a73005",
+    ".claude/harness-spec.md": "02922d008b65d645d34ed892dd6eea2e4b9f41fb",
+    ".claude/output-styles/architect.md": "fb5dfd66ea16903d281860fdb75f3bdbb13d2410",
+    ".claude/output-styles/executive.md": "511fa3b99eaf7ae39161dcf2e7553c0bfbe95971",
+    ".claude/rules/harness.md": "65d267a09622c0692565a1feb5b24ba0b97b6abb",
+    ".claude/skills/architect/SKILL.md": "707f4dafd4319f92b2d2c5f9409746cbb0ce2784",
+    ".claude/skills/architect/references/implementation-doc.md": "a4e988400bcb746a80363ee815b016a27d1a80ff",
+    ".claude/skills/architect/references/review-and-refresh.md": "f7125d2b5d6a75f6882672ca351ee685196808ed",
+    ".claude/skills/executive/SKILL.md": "964e71274adb318761c6ea9ed4af8a0efd7ef98b",
+    ".claude/skills/executive/references/ends.md": "f90761a8363abf96628d1b59808fe597823dbd00",
+    ".claude/skills/executive/references/groups.md": "9e6f034d634ae212f2d1287ed897240782cfcf5b",
+    ".claude/skills/executive/references/loops.md": "4cb3cf438e7d444a6c571f93dc793d8f830ffee2",
+    ".claude/skills/executive/references/units.md": "1a408f6a98253ee7470140a3af279c60f4b9c25b",
+    ".claude/skills/implement/SKILL.md": "253755cb3022fe1fa2461e8f8d2038e013af57e3",
+    ".claude/skills/implement/references/research.md": "8eaea80fc6785da92a5356d2e77092a7f09e9c9a",
+    ".claude/skills/implement/references/stage-failures.md": "18382d58edd6fe0c242782e801a6c098db233972",
+    ".claude/skills/onboard/SKILL.md": "003137ecd0f88c770ad91f1eb983acc08dbc30c4",
+    ".claude/skills/onboard/references/steps.md": "ef0d6428bd8991279e024a198e5de6c598328882",
+    ".claude/skills/request-review-and-refresh/SKILL.md": "373303907e4c29edfba1d90c887023ada2006e8d",
+    ".claude/skills/settle/SKILL.md": "ba10afb6a3ea59fac0ec8a10327197a56dc51d0a",
+    ".claude/skills/settle/references/phase-mark.md": "371c271907c4fbe1f3ed099ade53e6dc191dde20",
+    ".claude/skills/settle/references/readiness-report.md": "33c2cd03ff6337de47b8898f6677643715ada561",
+    ".claude/skills/settle/references/verdicts.md": "e5d96c44d6fac86a44367ec0a27476389cadfccc",
+    ".claude/skills/update/SKILL.md": "f5f3d7c2908382db8343ca6f806e577f704f75ee",
+    "CLAUDE.md": "cfda9c04e5fbe495e02ac0601e3d182434fc828e"
+  }
+}
