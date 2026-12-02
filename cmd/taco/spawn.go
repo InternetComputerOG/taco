@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	taco "github.com/InternetComputerOG/taco"
 )
 
 // verdicts is the readiness YAML's first-line verdict list (C14), the one
@@ -692,7 +694,7 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 	hd, hn := header(root)
 	n := 0
 	if site == "refresh" {
-		n = hn + 1
+		n = nextExec(hd, hn)
 	}
 	name := pfx + "-executive-r" + strconv.Itoa(n)
 	if !agentName.MatchString(name) {
@@ -1507,9 +1509,55 @@ func leanFlags(e *env, flags []string, role string, g []string, c string, tl *to
 	if role == "architect" || role == "executive" {
 		style = role
 	}
+	if h := logHooks(c); h != nil {
+		u["hooks"] = h
+	}
 	lean := tl.flags([]string{"--setting-sources", "project,local", "--strict-mcp-config", "--disallowedTools", off}, u)
 	out, err := withSettings(flags, style, g, u)
 	return append(out, lean...), err
+}
+
+// logHooks is the payload's observe-only `taco hook log` bindings, every
+// event it logs and nothing else (no guard, no gate), for a session whose
+// checkout c binds none in its project or local settings: a child on its own
+// harness (F102, fix3 D4). Claude Code adds a --settings file's hooks to the
+// project's, so c's own files and hook list stay as they are; its log lands
+// under c's name, where the wait and the exit read the unit. nil when c binds
+// it, so no session logs twice.
+func logHooks(c string) map[string]any {
+	isLog := func(h any) bool {
+		cmd, _ := asMap(h)["command"].(string)
+		return strings.HasPrefix(strings.TrimSpace(cmd), "taco hook log")
+	}
+	each := func(hooks map[string]any, f func(ev string, hs []any)) {
+		for ev, gs := range hooks {
+			gl, _ := gs.([]any)
+			for _, g := range gl {
+				hs, _ := asMap(g)["hooks"].([]any)
+				f(ev, hs)
+			}
+		}
+	}
+	bound := false
+	for _, f := range []string{"settings.json", "settings.local.json"} {
+		each(asMap(readObj(filepath.Join(c, ".claude", f))["hooks"]), func(_ string, hs []any) {
+			bound = bound || slices.ContainsFunc(hs, isLog)
+		})
+	}
+	if bound {
+		return nil
+	}
+	var p map[string]any
+	b, _ := taco.Payload.ReadFile("payload/.claude/settings.json")
+	json.Unmarshal(b, &p)
+	out := map[string]any{}
+	each(asMap(p["hooks"]), func(ev string, hs []any) {
+		if i := slices.IndexFunc(hs, isLog); i >= 0 {
+			l, _ := out[ev].([]any)
+			out[ev] = append(l, map[string]any{"hooks": []any{hs[i]}})
+		}
+	})
+	return out
 }
 
 // withSettings merges the user's keys, the role's output style and the grant

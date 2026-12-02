@@ -40,6 +40,11 @@ while a unit of yours is live is acted on at once when it needs no unit
 (a prompt, a finding); a merge unit waits for that unit's clear, and a
 `READY` so deferred comes again once it clears.
 
+**A conductor with a live loop is never without a `taco wait`.** The
+developer answers a loop in its own pane, and only the wait hears it move:
+`ALLWAIT` and a developer row are told to the developer once, with `taco
+wait` run again, and only §1's end stops with no wait.
+
 **A brief change.** A loop reads its brief from `main` only when it next
 merges `main` in, so when a commit pushed to `main` changes a live loop's
 brief, send that loop's executive one prompt naming the `main` sha and the
@@ -223,6 +228,10 @@ again in each repo, push, rewrite the body files, `gh pr edit <n>
 - `BLOCKED <run> <name>`: `blocked` at two passes running. A finding in your
   record and an `OPEN:` for the developer, who reaches it by remote control;
   you press nothing in a loop's pane.
+- `ALLWAIT <run> <name> <why>; …`: every loop waits on the developer. Tell
+  them once, in one line, what each needs (each is answered in its own
+  pane), and run `taco wait` again: it reports the loop that moves, and
+  `ALLWAIT` again only after one has.
 
 **The merge unit** `M-<run>`, one per loop over every repo it changed, so that each
 repo's board runs against the other's merged code (a child's suite may run

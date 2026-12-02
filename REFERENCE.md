@@ -826,6 +826,14 @@ project's own workspace.
   included (none rides in an argument, so a deploying unit keeps them);
   `taco end` and `taco exit --end` delete the file. An MCP server's config
   goes the same way, as `mcp-<sid>.json` beside it.
+- a session whose checkout binds no `taco hook log` in its
+  `.claude/settings.json` or `settings.local.json` (a child on its own
+  harness) gets the payload's `taco hook log` bindings, every event they log
+  and nothing else (no guard, no gate), as `hooks` in that JSON, resumed or
+  not. Claude Code adds them to the checkout's own hooks, whose files are left
+  as they are; the log lands under the checkout's name, where `taco wait` and
+  `taco exit` read the unit. A checkout that binds it gets none, so no session
+  logs twice.
 - the grant is `permissions.additionalDirectories` in that JSON: each
   `children` entry of the session's checkout that exists, at neither its root
   nor above it. The plan file goes to `plansDirectory`
@@ -923,7 +931,8 @@ passes `--remote-control <name>`.
   reviewer sentence; then the header written: `# executive <name> <sid>
   started= progress= refresh=0 handoff=<caller|-> doc=<doc> base=<HEAD>`,
   `loop` lines kept. `refresh executive <doc>` under a header with `doc=`
-  starts `<prefix>-executive-r<n+1>` and ends nobody: the header is rewritten
+  starts `<prefix>-executive-r<n+1>` (`<n>` the larger of `refresh=` and the
+  header name's own `-r<k>`, which a claim keeps) and ends nobody: the header is rewritten
   before the start (name, sid, `started=`, `refresh=`, `doc=`, `cleared=0`,
   `takeover=<the old sid>`, the old executive and the review architect added
   to `handoff=`, `due=`, `reviews=`, `seen=` and the `review` line dropped, the
@@ -1205,7 +1214,9 @@ line's `<seen>`, and again while it stands.
   nothing, the board after the last commit, not the next unit); the review
   line (`Review base <base=>`, under `--cwd <child>` the header's
   `base-<child>=`, else that checkout's HEAD, for a `(review point)` or `/settle` unit, else
-  "not a review point"); the readiness YAML's file; then the block verbatim.
+  "not a review point"); the readiness YAML's file, or, in a checkout without
+  `.claude/skills/settle/references/readiness-report.md` (a child on its own
+  harness), its seven keys in the line itself; then the block verbatim.
   What `CLAUDE.md` and spawn's appended prompt say is not repeated.
   `--cwd` and `--worktree` give the child and parallel variants.
 
@@ -1222,6 +1233,14 @@ line's `<seen>`, and again while it stands.
   line>\` …`); no unticked block's `Entry:` or `Depends on:` names a
   row after its own, which `taco next` would hold it behind forever
   (`FAIL <id> entry: \`<the line>\` names <row>, a row after <id>…`).
+- no gate in words in an unticked block (`FAIL <id> gate: \`<the line>\`
+  …: <the line to write>`): an `Entry:` or `Depends on:` gates only by this
+  doc's block ids, beside `ticked`, `signed off`, `none`, `nothing` and
+  `and`. It FAILs on a word written as an id that no block has (`W.16`,
+  `REF.R15`), on words and no id, and in a `Tier: deploy` block on any words
+  beside its ids; an `OPEN` line in a block FAILs, and so does one outside
+  every block that names a deploy unit. A non-deploy unit's words after its
+  ids pass: its ids hold it.
 - every unticked unit block: a `Writes:` line at column 0 or as a `-
   **Writes:**` bullet, a `Done:` line, a tick line (`- [x]` or `- [X]` is
   ticked), a `Tier:` that is a unit tier (smartest, smarter, common, quick,
@@ -1264,7 +1283,10 @@ line's `<seen>`, and again while it stands.
   executive row, `HUMAN <id>` for a blocking developer row, `GROUP <ids>`
   when a `Parallel:` line names it and every id it names is a block of the
   doc (`Parallel: none.` is no group). Such a row, first or later, holds every
-  row after it (`WAIT <unit>: after <that row>`).
+  row after it (`WAIT <unit>: after <that row>`). A unit that would be
+  `NEXT` but for a gate in words is `HOLD <unit>: <kickoff --check's gate
+  FAIL text>`: any tier for an id no block has or an `OPEN` line in its
+  block, and a `deploy` unit for every gate FAIL.
 - `--run`: `## Runs` of `build_order`, read by header name, columns in any
   order (one reader, also start-loop's row check and wait's loop start):
   `START <run> loop` or `START <run> serial` (its brief's Entry line carries
@@ -1296,7 +1318,8 @@ line's `<seen>`, and again while it stands.
   header one written (`started=` and `progress=` now, `refresh=0`,
   `handoff=-`, other lines kept). A nameless caller is renamed the header's
   name when that session is gone, `<prefix>-executive-r0` with no header,
-  else `<prefix>-executive-r<n+1>` (`refresh=` set), and the live
+  else `<prefix>-executive-r<n+1>` (`<n>` as for `spawn refresh executive`;
+  `refresh=` set), and the live
   predecessor goes into `handoff=`. Refused, `FAIL wait: …` exit 1: a
   session `handoff=` names, a unit's session, a unit line under no header,
   or no herdr agent on the pane.
@@ -1416,7 +1439,7 @@ line's `<seen>`, and again while it stands.
 - then what `taco next` calls startable: `NEXT` is spawned (`OK spawn …`),
   a `cwd=` one in that child's checkout (`--cwd`, its line's repo the
   child's, its exit checks run there);
-  `CLOSEOUT`, `HUMAN` and `GROUP` are events, each once (the header's
+  `CLOSEOUT`, `HUMAN`, `GROUP` and `HOLD` are events, each once (the header's
   `seen=`, a row's key its words joined with `+` for a comma) while a
   unit line or a loop line stands; when the pass ends with
   neither (no spawn, no loop started), nothing wait watches can change, so
@@ -1491,11 +1514,13 @@ line's `<seen>`, and again while it stands.
   unticked units left (with one to five left it comes at that phase's end);
   `phase`, `taco record`'s when a phase carrying `Refresh:` has no unit left
   unticked; `asked`, `taco wait --refresh`'s, which marks it beside the live wait
-  and returns (`OK refresh asked: …`; `FAIL refresh: …` with no unit left to
-  spawn). A fresh executive's header starts at `cleared=0` with no `due=`; a
-  claim resets the count, a `count` due and `reviews=`.
-  - while one is due and a unit is left to spawn, a pass spawns no unit, starts
-    no loop and reports no `CLOSEOUT`, `HUMAN` or `GROUP`; at zero unit lines,
+  and returns (`OK refresh asked: …`; `FAIL refresh: …` with nothing left to
+  review). A fresh executive's header starts at `cleared=0` with no `due=`; a
+  claim resets the count, a `count` due and `reviews=`. What is left to
+  review: a unit of the doc to spawn, a loop line, or, for a conductor
+  (doc `work/ledger.md`), a build order row `planned`.
+  - while one is due and something is left to review, a pass spawns no unit, starts
+    no loop and reports no `CLOSEOUT`, `HUMAN`, `GROUP` or `HOLD`; at zero unit lines,
     no record pending and no usage or merge hold, it runs `taco spawn refresh
     architect <doc>` and prints once `REFRESH <name> pane=<p> (<due>): …`: act
     on nothing, answer the architect, run `taco wait` again, end the turn.
@@ -1523,18 +1548,25 @@ line's `<seen>`, and again while it stands.
   <unit> <one tier up>`, or the split at `smartest`; both with `--cwd
   <child>` for a child-only unit and `--worktree` for a group member;
   `RESUMED`: nothing;
-  `HUMAN` and `ALLWAIT`: the `taco stop needs-human "…"` line; an
+  `ALLWAIT`: tell the developer once what each loop waits for, then `taco
+  wait`; `HUMAN`: the same while a unit, loop or merge hold line stands,
+  else the `taco stop needs-human "…"` line; `HOLD`: the
+  line to write, then commit the doc and `taco wait`; an
   `agent_duplicate` `ERROR`: the pane to close), else the reference and the
   session's herdr name (`VERDICT`, also the clear after an accepted
   judgement: `taco exit <unit> --end`, then `taco record <unit> --log
   "<the call>"`). Every row ticked prints `WAIT -: every row is ticked:
-  stop; nothing left to drive`. At `--timeout` (default 6,600 s, under
-  Claude Code's two-hour cap on a background command): `STALL: no
+  stop; nothing left to drive`. At `--timeout` (default 3,300 s, under
+  the executive's one-hour prompt cache, so the wake reads the cache and
+  does not write it again; under Claude Code's two-hour cap on a background
+  command too): `STALL: no
   progress in <h>h: taco stop needs-human "no progress in <h>h: <taco
   status's lines>"` when no loop line stands, no unit is held by a usage
   limit, and the latest of the header's `progress=` and `started=` and each
   unit's last act (`STUCK`'s clock) is `no_progress_hours` old
-  (`.claude/project.json`; absent 3, 0 never); else `TIMEOUT: nothing
+  (`.claude/project.json`; absent 3, 0 never), or, with a unit or merge hold
+  line standing, `STALL: no progress in <h>h: tell the developer once, with
+  taco status's lines, then taco wait`; else `TIMEOUT: nothing
   needed a session; run taco wait again`. `KILLED: the wait was stopped; run taco wait
   again` on SIGTERM, SIGINT or SIGHUP. `STALL: no row can start: <the
   WAIT lines>: taco stop needs-human "no row can start: <these WAIT lines>"` at once when no unit is live, no loop line stands, no record

@@ -68,7 +68,9 @@ You adapt it yourself, in the doc, as far as §3 showed and no further:
 
 A cut that removes something the developer asked for is not yours. An intent,
 an answer or a true limit of the developer's is never changed: a doubt about
-one is an `OPEN:` with what it blocks, and the run goes on.
+one is an `OPEN:`, and the run goes on. A unit it must hold waits on a
+developer row named in its `Entry:`, since only a row id gates
+(`implementation-doc.md` element 7).
 
 This is no audit of records: checking evidence lines and the ledger is the
 phase mark's `/settle` pass (`../../settle/references/phase-mark.md`). Open no

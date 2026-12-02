@@ -84,11 +84,18 @@ func clearedUnit(root string, d *planDoc, unit, phase string) {
 }
 
 // reviewDue is why a review is due ("" when none is): the header's due=,
-// while a unit of doc is left to spawn. A count due is dropped by
-// refresh_units 0.
+// while a unit of doc is left to spawn, a loop line stands, or (a
+// conductor's, F107, F112) doc is the ledger and a build order row is
+// planned. A count due is dropped by refresh_units 0.
 func reviewDue(root, doc string, hd map[string]string, pending []string) string {
 	if hd["due"] == "" || hd["due"] == "count" && refreshUnits(root) <= 0 {
 		return ""
+	}
+	if len(loopLines(root)) > 0 {
+		return hd["due"]
+	}
+	if rs, _ := nextRuns(root); doc == "work/ledger.md" && len(rs) > 0 && rs[0] != "WAIT -: no planned row" {
+		return hd["due"]
 	}
 	d, _ := readPlan(abs(root, doc))
 	if d == nil {
@@ -115,7 +122,7 @@ func askReview(e *env, root string) int {
 		return exitOK
 	}
 	if reviewDue(root, hd["doc"], map[string]string{"due": "asked"}, nil) == "" {
-		fmt.Fprintln(e.stdout, "FAIL refresh: no unit of "+hd["doc"]+" is left to spawn: nothing to review")
+		fmt.Fprintln(e.stdout, "FAIL refresh: no unit of "+hd["doc"]+" is left to spawn, no loop runs and no row is planned: nothing to review")
 		return exitFail
 	}
 	setHeader(root, "due", "asked")

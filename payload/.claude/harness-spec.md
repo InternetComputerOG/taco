@@ -357,9 +357,8 @@ attachment.
 - Model ids live only in `.claude/project.json` `sessions`, one entry per
   role: `executive`, `architect`, and the unit tiers `smartest`, `smarter`,
   `common` and `quick` (a doc's `Tier:`), and the optional unit tier
-  `deploy` for a unit that runs the Deploy line, whose mode may be `default`
-  so the deploy itself asks (an install whose Deploy line is `none` needs
-  none; `taco session deploy` errors when it is absent). `taco session <role>`
+  `deploy` for a unit that runs the Deploy line, in mode `auto` as the other
+  unit tiers (an install whose Deploy line is `none` needs none; `taco session deploy` errors when it is absent). `taco session <role>`
   prints that role's `--model <m> --effort <e> --permission-mode <mode>`,
   plus `--autocompact 300000` for the executive (every executive start, so a
   long run compacts late) and `--settings '{"outputStyle":"Concise"}'` for a
@@ -565,7 +564,11 @@ names, the scope and the layout; the procedure is
   child units, and so does one with a `child_harness` entry, on its own
   harness's entry and kickoff dir; any other (a repo this harness is being
   installed into or upgrades) is written by units of the parent, which commit there by `git
-  -C` and pass a second `taco exit --root <child>`.
+  -C` and pass a second `taco exit --root <child>`. A session whose checkout
+  binds no `taco hook log` (a child on its own harness) gets the payload's
+  log bindings alone, no guard or gate, in its `--settings` file, so the wait
+  and the exit read it as any unit's; its own files and hooks stay as they
+  are, and its kickoff names the readiness YAML's seven keys.
 - A child sits **beside** the parent, or **outside** it with an in-tree
   symlink at its `children` path, never resolving below the root: a
   session's memory walk climbs every ancestor of its resolved cwd, so a

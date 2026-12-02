@@ -296,7 +296,7 @@ func TestInitNewFolder(t *testing.T) { // E101 (a new folder), E102, E103
 	}
 	pj := readJSON(t, filepath.Join(dir, projectJSON))
 	sessions, _ := pj["sessions"].(map[string]any)
-	if pj["prefix"] != "na" || pj["format"] != nil || len(sessions) != 7 || sessions["deploy"].(map[string]any)["mode"] != "default" {
+	if pj["prefix"] != "na" || pj["format"] != nil || len(sessions) != 7 || sessions["deploy"].(map[string]any)["mode"] != "auto" {
 		t.Fatalf("project.json %v", pj)
 	}
 	if _, ok := pj["taco"]; ok {

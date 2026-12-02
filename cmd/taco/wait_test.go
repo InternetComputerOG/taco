@@ -691,7 +691,8 @@ func TestWaitNoProgress(t *testing.T) {
 	setUnitLine(d, "U.1", strings.Join(l, " "))
 	setHeader(d, "started", old)
 	setHeader(d, "progress", old)
-	stall := "STALL: no progress in 1h: taco stop needs-human \"no progress in 1h: <taco status's lines>\"\n"
+	// C.1: beside a live unit the STALL keeps the wait, never a stop
+	stall := "STALL: no progress in 1h: tell the developer once, with taco status's lines, then taco wait\n"
 	// The fixture's commits are fresh: its unit acted.
 	if code, out := waitCall(t, d, "--timeout", "0"); code != exitFail || out != timeoutLine {
 		t.Errorf("a fresh commit: %d %q", code, out)

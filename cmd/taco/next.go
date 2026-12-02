@@ -55,7 +55,8 @@ func cmdNext(e *env, args []string) int {
 }
 
 // nextUnits is NEXT, CLOSEOUT, HUMAN or GROUP for the first unticked row
-// (units are serial unless a Parallel: line groups them), WAIT for the rest.
+// (units are serial unless a Parallel: line groups them), WAIT for the rest,
+// HOLD for a unit that would start but for a gate in words (D8).
 func nextUnits(root, doc string) ([]string, string) {
 	d, err := readPlan(abs(root, doc))
 	if err != nil {
@@ -139,9 +140,12 @@ func nextUnits(root, doc string) ([]string, string) {
 				why = fmt.Sprintf("unit %s is live in %s", u, r)
 			}
 		}
+		hold := gateFaults(d, b, b.tier == "deploy") // D8: a gate in words holds the unit
 		switch {
 		case why != "":
 			out = append(out, "WAIT "+b.id+": "+why)
+		case len(hold) > 0:
+			out = append(out, "HOLD "+b.id+": "+hold[0])
 		case kid != "":
 			out = append(out, fmt.Sprintf("NEXT %s tier=%s cwd=%s", b.id, b.tier, kid))
 		default:

@@ -141,6 +141,7 @@ func TestKickoffRender(t *testing.T) {
 	isolate(t)
 	sf := planProject(t, planFixture)
 	write(t, filepath.Join(sf, "work", "scratch", "executive.md"), "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=- doc=work/plans/t.md base=abc1234\n", 0o644)
+	write(t, filepath.Join(sf, ".claude", "skills", "settle", "references", "readiness-report.md"), "r\n", 0o644)
 	code, out, _ := call(t, sf, "kickoff", "P.3")
 	want := "You are a `/implement` session for P.3 of work/plans/t.md, in " + sf + " (main); a coordinator session named t-executive-r0 directs it.\n" +
 		"Plan first: your plan file's first line is `Step: P.3`; build nothing until the plan is approved.\n" +
@@ -150,6 +151,12 @@ func TestKickoffRender(t *testing.T) {
 		"#### P.3 Third (review point)\nTier: smartest · Entry: P.2 ticked.\n```\nWrites: c.md\nDone: z.\n```\n"
 	if code != exitOK || out != want {
 		t.Fatalf("P.3: %d\n got %q\nwant %q", code, out, want)
+	}
+	// F106: a child on its own harness has no readiness-report.md: the keys.
+	kid := t.TempDir()
+	_, out, _ = call(t, sf, "kickoff", "P.3", "work/plans/t.md", "--cwd", kid)
+	if !strings.Contains(out, "\nYour final message is only the readiness YAML, its top-level keys these seven and no other, each left out with nothing to say: verdict (GREEN | LOCAL FIX | PARENT REQUIRED | EXTERNAL BLOCK | UNASSESSED), checks (each command run and its result line), resolved (corrections, widenings, commit shas), blocked_on, deferred, unassessed, next (required off GREEN).\n") || strings.Contains(out, "readiness-report.md") {
+		t.Errorf("F106: a child's kickoff names the keys: %q", out)
 	}
 	_, out, _ = call(t, sf, "kickoff", "P.2", "work/plans/t.md", "--worktree")
 	if !strings.Contains(out, "\nCommit `TT P.2: …` by name on your unit branch;") || !strings.Contains(out, "\nThis unit is not a review point") || strings.Contains(out, "Plan first") {

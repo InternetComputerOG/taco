@@ -792,16 +792,22 @@ func tierUp(root, doc, unit string) string {
 	return ""
 }
 
-// rowAct is a CLOSEOUT, HUMAN or GROUP row ending with its act (F59).
-func rowAct(n string) string {
+// rowAct is a CLOSEOUT, HUMAN or GROUP row ending with its act (F59). live
+// (liveHere): a developer row keeps the wait, which watches what stands.
+func rowAct(n string, live bool) string {
 	w := strings.Fields(n)
 	switch w[0] {
 	case "CLOSEOUT":
 		return n + ": the executive's row, by ends.md §3, §4"
 	case "HUMAN":
+		if live {
+			return n + ": assemble its evidence and tell the developer once, in one line, what it needs; then taco wait"
+		}
 		return n + `: assemble its evidence, then taco stop needs-human "` + w[1] + `: <what>"`
 	case "GROUP":
 		return n + ": re-test the group by groups.md §2, then spawn its members"
+	case "HOLD":
+		return n + "; commit the doc (taco kickoff --check names every such line), then taco wait"
 	}
 	return n
 }
@@ -818,12 +824,19 @@ func loopAct(ev string) string {
 		return ev + ": restart " + w[2] + " by loops.md §8 (taco spawn restart), then taco wait"
 	case "BLOCKED":
 		return ev + ": record a finding and an OPEN: for the developer by loops.md §6, pressing nothing in " + w[2] + "; then taco wait"
-	case "ALLWAIT":
-		return ev + `: taco stop needs-human "conductor: every loop waits for the developer: ` + strings.TrimPrefix(ev, "ALLWAIT ") + `"`
+	case "ALLWAIT": // C.1: never a stop; each loop is answered in its own pane
+		return ev + ": tell the developer once, in one line, what each loop waits for (each is answered in its own pane), then taco wait: it reports the loop that moves"
 	case "MERGED":
 		return ev + ": taco teardown " + w[1] + ", then taco wait"
 	}
 	return ev
+}
+
+// liveHere reports a unit, loop or merge hold line in the inventory: what a
+// stop would leave unwatched, so the act keeps the wait (C.1).
+func liveHere(root string) bool {
+	b, _ := os.ReadFile(filepath.Join(root, "work", "scratch", "executive.md"))
+	return len(unitLinesOf(string(b))) > 0 || len(loopLines(root)) > 0 || mergeHold(string(b)) != nil
 }
 
 // unitLines is the inventory's unit lines, ten fields each.
@@ -845,7 +858,7 @@ func unitLinesOf(b string) [][]string {
 
 func cmdWait(e *env, args []string) int {
 	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
-	timeout := fs.Int("timeout", 6600, "`<s>`: exit TIMEOUT after this many seconds with nothing for a session (under the 2-hour cap on a background command)")
+	timeout := fs.Int("timeout", 3300, "`<s>`: exit TIMEOUT after this many seconds with nothing for a session (under the executive's one-hour prompt cache, so the wake reads it rather than writes it again)")
 	ask := fs.Bool("refresh", false, "ask for a review and refresh, and return: the live wait, or the next, starts it once no unit is live")
 	wake := fs.Bool("wake", false, "the StopFailure hook's, detached: hold the executive's own usage limit, then prompt it RESUMED; with no hold, exit")
 	pos, code, stop := parse(e, "wait", fs, args, 0, 1)
@@ -966,6 +979,10 @@ func cmdWait(e *env, args []string) int {
 			// R.2 (F30): no TIMEOUT wakes an executive held by its own limit
 		} else if !time.Now().Before(deadline) {
 			if h, ok := noProgress(e, root, w); ok && headerSid(hd) == mine {
+				if liveHere(root) { // C.1: a stop would leave the live unit unwatched
+					fmt.Fprintf(e.stdout, "STALL: no progress in %dh: tell the developer once, with taco status's lines, then taco wait\n", h)
+					return exitFail
+				}
 				fmt.Fprintf(e.stdout, "STALL: no progress in %dh: taco stop needs-human \"no progress in %dh: <taco status's lines>\"\n", h, h)
 				return exitFail
 			}
@@ -1024,7 +1041,7 @@ func claim(e *env, root string, hd map[string]string) string {
 	case old == "":
 		as = pfx + "-executive-r0"
 	case oldLive:
-		as = fmt.Sprintf("%s-executive-r%d", pfx, n+1)
+		as = fmt.Sprintf("%s-executive-r%d", pfx, nextExec(hd, n))
 	}
 	name := callerName(e, root, pane, as)
 	if name == "" {
@@ -1064,12 +1081,24 @@ func claim(e *env, root string, hd map[string]string) string {
 		}
 	}
 	if name == as && oldLive {
-		setHeader(root, "refresh", strconv.Itoa(n+1))
+		setHeader(root, "refresh", strconv.Itoa(nextExec(hd, n)))
 	}
 	if oldLive && old != name {
 		addHandoff(root, old)
 	}
 	return fmt.Sprintf("OK claim %s sid=%s pane=%s (was %s)", name, sid, pane, or(old))
+}
+
+// nextExec is the number of the executive after header hd's (F108): one above
+// the larger of refresh= (n) and the -r<k> of its own name, which a claim
+// keeps without raising refresh=.
+func nextExec(hd map[string]string, n int) int {
+	if i := strings.LastIndex(hd["name"], "-executive-r"); i >= 0 {
+		if k, err := strconv.Atoi(hd["name"][i+len("-executive-r"):]); err == nil && k > n {
+			n = k
+		}
+	}
+	return n + 1
 }
 
 // wakeSelf is `taco wait --wake` (R.2, F30), which the StopFailure hook
@@ -1337,17 +1366,17 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 				fmt.Fprintf(e.stdout, "ERROR spawn %s: %s\n", w[1], lastNonEmpty(buf.String()))
 				return exitFail, true
 			}
-		case "CLOSEOUT", "HUMAN", "GROUP":
+		case "CLOSEOUT", "HUMAN", "GROUP", "HOLD":
 			if drain {
 				continue
 			}
 			key := rowKey(n)
 			if slices.Contains(seen, key) {
-				row = rowAct(n) + "\n"
+				row = rowAct(n, false) + "\n" // printed again only with nothing live
 				continue
 			}
 			setHeader(root, "seen", strings.Trim(hd["seen"]+","+key, ","))
-			fmt.Fprintln(e.stdout, rowAct(n))
+			fmt.Fprintln(e.stdout, rowAct(n, liveHere(root)))
 			return exitOK, true
 		case "WAIT":
 			done = done || n == "WAIT -: every row is ticked"
@@ -1371,8 +1400,9 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 		again = loopAct(loopAgain) + "\n" // F44: with no unit of this checkout live
 	}
 	// F28: with no unit live, no loop line and no loop started, nothing wait
-	// watches can change, so the seen row comes again, not the TIMEOUT.
-	if again == "" && len(unitLines(root)) == 0 && len(loopLines(root)) == 0 {
+	// watches can change, so the seen row comes again, not the TIMEOUT. C.1:
+	// a merge hold's release is such a change.
+	if again == "" && !liveHere(root) {
 		again = row
 	}
 	if again != "" {

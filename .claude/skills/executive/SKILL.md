@@ -18,7 +18,8 @@ Your first act, in one message: `taco wait <doc>` as a Bash
 `run_in_background` call, and beside it `grep -c '^signed-off: [0-9]' <doc>`
 (`<doc>` the argument, else the header's `doc=`) and `grep -n
 '^- [0-9-]* · review ·' <doc>`. A signed-off count of 0 → `TaskStop`
-the wait and stop: the doc is not signed off. `test "$HERDR_ENV" = 1`
+the wait and stop: the doc is not signed off; `work/ledger.md`, a
+conductor's doc, needs no sign-off. `test "$HERDR_ENV" = 1`
 fails → the same. `/executive conduct`: the doc is `work/ledger.md`
 (`references/loops.md` §1). The last `· review ·` step-log line, where there
 is one, is how an architect left the run: you start from the doc and that
@@ -54,8 +55,9 @@ re-arm, act on nothing more.
 ## 3. Gate
 
 - The doc's true limits: `taco stop needs-human "<reason>"`, final message,
-  no re-arm. Everything else is triage (`references/ends.md` §2), never a
-  stop.
+  no re-arm, unless `taco status` shows a unit, loop or hold line: then run
+  `taco wait` again in the same turn, so what is live is still watched.
+  Everything else is triage (`references/ends.md` §2), never a stop.
 - A wait on a clock (a reading not due until a stated time) is
   `ScheduleWakeup` for that time, then `taco wait` at the wake; never
   `CronCreate`, which auto mode refuses as self-scheduling.

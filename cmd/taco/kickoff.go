@@ -35,6 +35,7 @@ type planDoc struct {
 	parallel, serial []string
 	stray            []string // a heading at another depth that reads as a block's (F88)
 	steplog          bool     // a "## … Step log" heading, where taco record writes
+	opens            []string // OPEN lines outside every block (D8)
 }
 
 var (
@@ -52,7 +53,69 @@ var (
 	reviewMark = regexp.MustCompile(`\(review point[);,]`)
 	reviewSays = regexp.MustCompile(`(?i)review[\s_-]*point`)
 	strayHead  = regexp.MustCompile(`^(?:#{2,3}|#{5,6}) (?:[A-Z]+\.[0-9a-z]+:?(?: |$)|.*\(the executive\))`)
+	// D8 (F103, F109): an Entry: gates by its rows' ids alone. idShape is a
+	// word written as an id (W.16, C-redeploy, REF.R15, H1); gateWords may
+	// stand beside the ids; openLine is an OPEN register line.
+	idShape   = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)+$|^[A-Z][A-Za-z]*[0-9][A-Za-z0-9]*$`)
+	gateWords = []string{"ticked", "signed", "off", "none", "nothing", "and", "this", "doc"}
+	openLine  = regexp.MustCompile(`^(?:[-*] +)?(?:\*\*)?(?:\w+ )?OPEN(?:\*\*)?[ :(]`)
 )
+
+// gateFaults (D8) is each line of b that gates in words taco cannot read, as
+// "`<line>` <why>: <the line to write>": an id no block has, or an OPEN line
+// in the block, always; an Entry: of words and no id where prose is set
+// (kickoff --check; next and wait for a deploy unit alone); a deploy unit's
+// words beside its ids, and an OPEN line elsewhere that names it.
+func gateFaults(d *planDoc, b *block, prose bool) []string {
+	deploy := b.tier == "deploy"
+	var out []string
+	for _, l := range b.lines {
+		if openLine.MatchString(l) {
+			out = append(out, "`"+strings.TrimSpace(l)+"` holds nothing, since an OPEN gates no unit: write its question as a developer row before "+b.id+" and name it in "+b.id+"'s line: `Entry: <that row> ticked.`")
+			continue
+		}
+		_, text, ok := strings.Cut(l, "Entry:")
+		if t := strings.TrimLeft(l, "-* "); !(ok && strings.HasPrefix(l, "Tier: ") || strings.HasPrefix(t, "Entry:") || strings.HasPrefix(t, "Depends on:")) {
+			continue
+		} else if !ok {
+			text = t
+		}
+		var ids, fake []string
+		words := false
+		for _, w := range strings.FieldsFunc(strings.ReplaceAll(text, "Depends on:", " "), func(r rune) bool { return r == ' ' || r == ',' || r == ';' }) {
+			switch w = strings.Trim(w, ".:`[]()*'"); {
+			case w == "":
+			case d.find(w) != nil:
+				if !slices.Contains(ids, w) {
+					ids = append(ids, w)
+				}
+			case idShape.MatchString(w):
+				fake = append(fake, w)
+			case !slices.Contains(gateWords, strings.ToLower(w)):
+				words = true
+			}
+		}
+		want := "`Entry: none.`"
+		if len(ids) > 0 {
+			want = "`Entry: " + strings.Join(ids, " and ") + " ticked.`"
+		}
+		line := "`" + strings.TrimSpace(l) + "`"
+		switch {
+		case len(fake) > 0:
+			out = append(out, line+" names "+strings.Join(fake, ", ")+", which no block of this doc has, so it holds nothing: write "+want+", and a condition no block holds as a developer row before "+b.id+", named there")
+		case len(ids) == 0 && words && (prose || deploy):
+			out = append(out, line+" gates in words taco cannot read, so it holds nothing: write `Entry: <the rows it waits for> ticked.`, or `Entry: none.` with the words in Do:")
+		case len(ids) > 0 && words && deploy:
+			out = append(out, line+" holds a deploy unit by its ids alone, so its other words hold nothing: write "+want+", and a condition no block holds as a developer row before "+b.id+", named there")
+		}
+	}
+	for _, l := range d.opens {
+		if deploy && slices.ContainsFunc(strings.Fields(l), func(w string) bool { return strings.Trim(w, ".:`[]()*',;") == b.id }) {
+			out = append(out, "`"+strings.TrimSpace(l)+"` names deploy unit "+b.id+", and an OPEN holds nothing: write its question as a developer row before "+b.id+", name that row in "+b.id+"'s Entry: and here instead of "+b.id)
+		}
+	}
+	return out
+}
 
 func readPlan(path string) (*planDoc, error) {
 	b, err := os.ReadFile(path)
@@ -96,6 +159,9 @@ func readPlan(path string) (*planDoc, error) {
 			d.prefix = m[1]
 		}
 		if cur == nil || closed {
+			if openLine.MatchString(l) {
+				d.opens = append(d.opens, l)
+			}
 			continue
 		}
 		if tickLine.MatchString(l) {
@@ -261,7 +327,11 @@ func renderKickoff(root, c, doc string, d *planDoc, unit string, wt bool) (strin
 	} else {
 		s = append(s, "This unit is not a review point: your board and the coordinator's exit check are its review.")
 	}
-	s = append(s, "Your final message is only the readiness YAML of .claude/skills/settle/references/readiness-report.md.")
+	if rr := ".claude/skills/settle/references/readiness-report.md"; exists(filepath.Join(c, rr)) {
+		s = append(s, "Your final message is only the readiness YAML of "+rr+".")
+	} else { // F106: a child on its own harness has no such file
+		s = append(s, "Your final message is only the readiness YAML, its top-level keys these seven and no other, each left out with nothing to say: verdict ("+strings.ReplaceAll(verdicts, "|", " | ")+"), checks (each command run and its result line), resolved (corrections, widenings, commit shas), blocked_on, deferred, unassessed, next (required off GREEN).")
+	}
 	return strings.Join(s, "\n") + "\n\n" + strings.Join(b.lines, "\n") + "\n", ""
 }
 
@@ -351,6 +421,13 @@ func kickoffCheck(e *env, root string, d *planDoc) int {
 				}
 			}
 			fail(b.id, "entry", "`"+line+"` names "+o.id+", a row after "+b.id+", so taco next never starts "+b.id+": name only earlier rows, and say an order in words without the id")
+		}
+	}
+	for _, b := range d.blocks {
+		if !b.ticked {
+			for _, f := range gateFaults(d, b, true) {
+				fail(b.id, "gate", f)
+			}
 		}
 	}
 	toolsWarn(e, root, d)

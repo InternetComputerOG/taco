@@ -28,6 +28,8 @@ var (
 	serialOnly = regexp.MustCompile(`\bserial\b`) // F13: a mark on the brief's Entry line, not its prose
 	originSlug = regexp.MustCompile(`([^/:]+)/([^/]+)$`)
 	answered   = regexp.MustCompile(`(?m)^answer `)
+	sentence   = regexp.MustCompile(`[.;!?](\s|$)|\n\s*\n`)
+	negated    = regexp.MustCompile(`\b(not|no|nothing|never|none|nobody|neither|nor)\b|n't`)
 )
 
 // layout is a loop's run directory and, per repo (the parent first), its
@@ -1041,7 +1043,9 @@ func sidOf(e *env, root, name string) string {
 
 // signoffDelegated reports whether the build order at bo delegates run's
 // sign-off to its architect: its How to use section, or run's brief, says
-// sign-off is delegated (architect SKILL §2).
+// sign-off is delegated (architect SKILL §2): one sentence names sign-off and
+// a delegation with no negation in it, so "nothing here delegates it" (P.1:
+// fix3's own build order) is the developer's sign-off, not the architect's.
 func signoffDelegated(bo, run string) bool {
 	b, err := os.ReadFile(bo)
 	if err != nil {
@@ -1049,8 +1053,12 @@ func signoffDelegated(bo, run string) bool {
 	}
 	text := string(b)
 	says := func(s string) bool {
-		s = strings.ToLower(s)
-		return strings.Contains(s, "delegat") && !strings.Contains(s, "not delegat") && (strings.Contains(s, "sign-off") || strings.Contains(s, "sign off") || strings.Contains(s, "signed off"))
+		for _, t := range sentence.Split(strings.ToLower(s), -1) {
+			if strings.Contains(t, "delegat") && !negated.MatchString(t) && (strings.Contains(t, "sign-off") || strings.Contains(t, "sign off") || strings.Contains(t, "signed off")) {
+				return true
+			}
+		}
+		return false
 	}
 	if _, how, ok := strings.Cut(text, "\n## How to use\n"); ok {
 		if i := strings.Index(how, "\n## "); i >= 0 {

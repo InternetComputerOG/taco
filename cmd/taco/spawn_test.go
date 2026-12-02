@@ -80,8 +80,37 @@ func lean(style string, dirs ...string) string {
 	if len(dirs) > 0 {
 		m["permissions"] = map[string]any{"additionalDirectories": dirs}
 	}
+	m["hooks"] = payloadLogHooks()
 	b, _ := json.Marshal(m)
 	return string(b)
+}
+
+// payloadLogHooks is the payload settings file's `taco hook log` entries, one
+// group each, by event: what a checkout binding no `taco hook log` (every
+// spawn fixture) gets in its --settings (fix3 D4).
+func payloadLogHooks() map[string]any {
+	var p struct {
+		Hooks map[string][]struct{ Hooks []map[string]any }
+	}
+	b, _ := os.ReadFile(filepath.Join("..", "..", "payload", ".claude", "settings.json"))
+	json.Unmarshal(b, &p)
+	out := map[string]any{}
+	for ev, gs := range p.Hooks {
+		for _, g := range gs {
+			for _, h := range g.Hooks {
+				if h["command"] == "taco hook log" {
+					out[ev] = []any{map[string]any{"hooks": []any{h}}}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// logHooksJSON is `"hooks":` and payloadLogHooks' JSON, for a literal settings string.
+func logHooksJSON() string {
+	b, _ := json.Marshal(payloadLogHooks())
+	return `"hooks":` + string(b)
 }
 
 // leanOff is the keys F78 and F77 add to every start's settings, written out
@@ -371,7 +400,7 @@ func TestSpawnUnit(t *testing.T) {
 	// F2: the plan file goes inside the project, so no write leaves it
 	// through the symlinked plans dir; the config dir's plans are not granted.
 	a = startArgs(t, s)
-	if st := next(a, "--settings"); st != `{"disableBundledSkills":true,"disableWorkflows":true,"enableArtifact":false,"outputStyle":"Concise","plansDirectory":"work/scratch/plans","promptCacheTtl":"5m"}` || !isDir(filepath.Join(sf, plansRel)) {
+	if st := next(a, "--settings"); st != `{"disableBundledSkills":true,"disableWorkflows":true,"enableArtifact":false,`+logHooksJSON()+`,"outputStyle":"Concise","plansDirectory":"work/scratch/plans","promptCacheTtl":"5m"}` || !isDir(filepath.Join(sf, plansRel)) {
 		t.Errorf("plans dir: settings %q", st)
 	}
 	if next(a, "--setting-sources") != "project,local" || !hasArg(a, "--strict-mcp-config") {
@@ -769,7 +798,7 @@ func TestSpawnCoord(t *testing.T) {
 	if b, _ := os.ReadFile(inv); !line.Match(b) || len(strings.Fields(strings.Split(string(b), "\n")[1])) != 10 {
 		t.Errorf("C48 line: %q", b)
 	}
-	want := `{"autoMode":{"environment":["` + probeLine + `"]},"disableBundledSkills":true,"disableWorkflows":true,"enableArtifact":false,"env":{"KEEP_ME":"1","NODE_AUTH_TOKEN":"s3cret"},"modelSettings":{"m":1},"outputStyle":"Concise","permissions":{"allow":["Bash(git status:*)"],"defaultMode":"auto"},"plansDirectory":"work/scratch/plans","promptCacheTtl":"5m"}`
+	want := `{"autoMode":{"environment":["` + probeLine + `"]},"disableBundledSkills":true,"disableWorkflows":true,"enableArtifact":false,"env":{"KEEP_ME":"1","NODE_AUTH_TOKEN":"s3cret"},`+logHooksJSON()+`,"modelSettings":{"m":1},"outputStyle":"Concise","permissions":{"allow":["Bash(git status:*)"],"defaultMode":"auto"},"plansDirectory":"work/scratch/plans","promptCacheTtl":"5m"}`
 	if st := next(a, "--settings"); st != want {
 		t.Errorf("D16 settings:\n got %s\nwant %s", st, want)
 	}

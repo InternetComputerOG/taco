@@ -56,11 +56,14 @@ executive can run has every element below, under whatever headings fit.
    one of smartest, smarter, common or quick (the unit roles of
    `.claude/project.json` `sessions`, whose `use` lines say which fits),
    `common` by default and smartest only with its reason stated beside it,
-   and `Tier: deploy` for a unit that runs the Deploy line (that optional role
-   starts in default mode, so the deploy itself asks); `Writes:`;
+   and `Tier: deploy` for a unit that runs the Deploy line; `Writes:`;
    dependencies (units of one repo run serially unless every rule of
    `../../executive/references/groups.md` §1 holds, and then the
    map carries its `Parallel:` line);
+   an `Entry:` gates only by this doc's row ids (`Entry: <id> ticked.`, or
+   `Entry: none.`), so a condition no row holds is a developer row before
+   the unit, named there, never words or an `OPEN:` (`taco kickoff --check`
+   FAILs those, and `taco wait` holds the unit);
    a `Refresh:` line under a phase heading, where the run needs fresh eyes
    once that phase's units are all ticked (none by default): that phase
    closes with a `/settle` unit whose pass starts with the phase-mark audit

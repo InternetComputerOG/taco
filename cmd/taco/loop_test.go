@@ -313,16 +313,16 @@ func TestLoop(t *testing.T) {
 	expectWait("R.1: a delegated sign-off is no ALLWAIT", exitFail, timeoutLine)
 	sgl := filepath.Join(r3, "par", "work", "scratch", "stop-gate.log")
 	write(t, sgl, "2026-01-01T00:00:00Z exempt: needs-human the public name\n", 0o644)
-	expectWait("R.1: a delegated architect's declared question is the developer's", exitOK, "ALLWAIT r1 t-r1-architect question-or-stop: taco stop needs-human \"conductor: every loop waits for the developer: r1 t-r1-architect question-or-stop\"\n")
+	expectWait("R.1: a delegated architect's declared question is the developer's", exitOK, "ALLWAIT r1 t-r1-architect question-or-stop"+allwaitAct+"\n")
 	os.Remove(sgl)
 	setLoopSeen(par, "r1", slices.DeleteFunc(strings.Split(seenOf("r1"), ","), func(k string) bool { return k == "-" || strings.HasPrefix(k, "wait:") }))
 	write(t, bof, strings.Replace(string(bob), "## Runs", "## How to use\n\nSign-off is not delegated.\n\n## Runs", 1), 0o644)
-	expectWait("R.1: sign-off not delegated is the developer's", exitOK, "ALLWAIT r1 t-r1-architect sign-off: taco stop needs-human \"conductor: every loop waits for the developer: r1 t-r1-architect sign-off\"\n")
+	expectWait("R.1: sign-off not delegated is the developer's", exitOK, "ALLWAIT r1 t-r1-architect sign-off"+allwaitAct+"\n")
 	setLoopSeen(par, "r1", slices.DeleteFunc(strings.Split(seenOf("r1"), ","), func(k string) bool { return k == "-" || strings.HasPrefix(k, "wait:") }))
 	write(t, bof, string(bob), 0o644)
 	write(t, lh0, "# executive t-r1-architect "+lsid+" started=- progress=- handoff=-\n", 0o644)
 	logRecs(t, filepath.Join(r3, "par"), lsid, stopRec(2), gateRec("pass"))
-	expectWait("F30: every loop done (herdr's unseen idle) and no unit live: ALLWAIT", exitOK, "ALLWAIT r1 t-r1-architect sign-off: taco stop needs-human \"conductor: every loop waits for the developer: r1 t-r1-architect sign-off\"\n")
+	expectWait("F30: every loop done (herdr's unseen idle) and no unit live: ALLWAIT", exitOK, "ALLWAIT r1 t-r1-architect sign-off"+allwaitAct+"\n")
 	expectWait("ALLWAIT once", exitFail, timeoutLine)
 	if !strings.HasSuffix(seenOf("r1"), ",wait:t-r1-architect") {
 		t.Errorf("<seen> after ALLWAIT: %q", seenOf("r1"))
@@ -592,5 +592,32 @@ func TestWaitLoopMerge(t *testing.T) {
 	ghPRs("o/par", "r2")
 	if n := strings.Count(readFileT(t, filepath.Join(s, "gh.calls")), "\n"); n != 2 {
 		t.Errorf("F84: an answer is kept 30 s in the process: %d calls", n)
+	}
+}
+
+// fix3 P.1, live: a How to use that keeps sign-off with the developer in
+// words other than "not delegated" ("nothing here delegates it", the line of
+// the build order fix3 itself runs under) was read as a delegation, so two
+// loop architects waiting on the developer's sign-off never made ALLWAIT.
+func TestSignoffDelegated(t *testing.T) {
+	bo := filepath.Join(t.TempDir(), "b.md")
+	for _, c := range []struct {
+		how, brief string
+		want       bool
+	}{
+		{"Sign-off is the developer's, in the architect's chat; nothing here delegates it.", "", false},
+		{"Sign-off is the developer's. Nothing here delegates it.", "", false},
+		{"Sign-off is not delegated.", "", false},
+		{"I sign off each plan myself: do not delegate sign-off.", "", false},
+		{"Sign-off is never delegated, and the developer signs each plan off.", "", false},
+		{"Sign-off isn't delegated.", "", false},
+		{"Sign-off is delegated to each run's architect.", "", true},
+		{"A few lines on the table.", "Sign-off is delegated by this brief.", true},
+		{"A few lines on the table.", "The developer signs off; nothing in this brief delegates that.", false},
+	} {
+		write(t, bo, "# B\n\n## How to use\n\n"+c.how+"\n\n## Runs\n\n| run | status | doc |\n|---|---|---|\n| r1 | planned | — |\n\n## Briefs\n\n### r1\n\n**Entry:** none\n\n"+c.brief+"\n", 0o644)
+		if got := signoffDelegated(bo, "r1"); got != c.want {
+			t.Errorf("How to use %q, brief %q: delegated=%v, want %v", c.how, c.brief, got, c.want)
+		}
 	}
 }

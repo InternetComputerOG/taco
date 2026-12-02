@@ -361,7 +361,7 @@ const sessionsJSON = `{
   "smarter": {"model": "claude-opus-5-5", "effort": "medium", "mode": "auto", "use": "audits, deep reviews, most design and architecture work"},
   "common": {"model": "claude-opus-5-5", "effort": "low", "mode": "auto", "use": "the default for almost every unit"},
   "quick": {"model": "claude-sonnet-5-5", "effort": "low", "mode": "auto", "use": "as often as possible when the task is straightforward and fully specified, e.g. applying edits another unit or the executive already defined"},
-  "deploy": {"model": "claude-opus-5-5", "effort": "low", "mode": "default", "use": "a unit whose step runs the Deploy line, so the deploy itself asks"}
+  "deploy": {"model": "claude-opus-5-5", "effort": "low", "mode": "auto", "use": "a unit whose step runs the Deploy line"}
 }`
 
 // inst is one install: what prepare read and decided, which apply writes.
