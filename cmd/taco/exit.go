@@ -1,21 +1,20 @@
 package main
 
-// taco exit (REFERENCE.md Run; audit rows C17–C26, C54, C90): a unit's clean-exit
+// taco exit: a unit's clean-exit
 // checks as one call, and on a clean pass with --end, the landing and the
-// end. No tick check (C23); scope reads the step's Writes: (C24, D7); the
-// board is found by the tree as it stands in the board log, or run (C25, D5,
-// F70); a child on its own harness is boarded by the root's last run (F8). Under a header that names its doc= (coord-design §4) the unit's line
+// end. No tick check; scope reads the step's Writes:; the
+// board is found by the tree as it stands in the board log, or run; a child on its own harness is boarded by the root's last run. Under a header that names its doc= the unit's line
 // gives the rest, the stop gate's saved YAML is read, a review point wants
 // its reviewer, and
 // --end deletes the line; the Stop gate's end check runs the same checks.
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,7 +40,6 @@ type exitRun struct {
 	root           string // the project root, which holds the doc and the inventory
 	r, c           string // the checked checkout, and for a parallel unit its parent checkout
 	wt             bool
-	ch             bool // r is a child on its own harness: the root's board boards it (F8)
 	cb, ub, kdir   string
 	baseline       []string
 	expect         string
@@ -72,6 +70,7 @@ func cmdExit(e *env, args []string) int {
 	baseF := fs.String("baseline", "", "`<file>`: path prefixes porcelain may list, one per line")
 	expect := fs.String("expect", "main", "`<branch>` HEAD must be on")
 	record := fs.Bool("record", false, "after a clean --end, run taco record <unit> (a doc= header)")
+	logF := fs.String("log", "", "`<text>`: the record's --log, kept in its args file")
 	pos, code, stop := parse(e, "exit", fs, args, 1, 3)
 	if stop {
 		return code
@@ -117,8 +116,8 @@ func cmdExit(e *env, args []string) int {
 	default:
 		return badUsage(e, "exit", "exit", "exit takes <unit>, or <PREFIX> <unit> <doc>")
 	}
-	if *record && endA == "" {
-		return badUsage(e, "exit", "exit", "--record follows a clean --end")
+	if (*record || *logF != "") && endA == "" {
+		return badUsage(e, "exit", "exit", "--record and --log follow a clean --end")
 	}
 	if *record && hd["doc"] == "" {
 		return bad("--record needs a header that names its doc=")
@@ -158,7 +157,7 @@ func cmdExit(e *env, args []string) int {
 
 	fails, files, out := exitChecks(e, x, false)
 	// The unit's readiness YAML, as the stop gate saved it from the unit's
-	// last message (F71): one reader, never the transcript.
+	// last message: one reader, never the transcript.
 	if x.line != nil {
 		if savedYAML(root, x.unit) != "" {
 			fmt.Fprintln(e.stdout, "yaml=work/scratch/yaml-"+x.unit+".md")
@@ -195,21 +194,32 @@ func cmdExit(e *env, args []string) int {
 		}
 		ok += " landed=" + gitOut(c, "rev-parse", "--short", "HEAD")
 	}
-	// F32, F91: the exit has passed; until the record lands, wait retries it
-	// from this file and never spawns the unit again. It is written before
-	// the end, so a kill between them leaves the record pending, not a
-	// finished unit to respawn.
+	// The exit has passed; until the record lands, wait retries it
+	// from this file and never spawns the unit again, --record typed or not
+	// (an ended unit with no args file would read as startable). It is
+	// written before the end, so a kill between them leaves the record
+	// pending, not a finished unit to respawn.
 	pend := filepath.Join(root, "work", "scratch", "record-"+x.unit+".args")
 	var ra []string
-	if *record {
+	if hd["doc"] != "" {
 		ra = []string{x.unit}
 		if len(out) > 0 {
 			ra = append(ra, "--outside", strings.Join(out, ","))
 		}
-		os.WriteFile(pend, []byte(strings.Join(ra, "\n")+"\n"), 0o644)
+		if x.line != nil {
+			ra = append(ra, "--sid", x.line[3])
+		}
+		if *logF != "" {
+			ra = append(ra, "--log", *logF)
+		}
+		os.MkdirAll(filepath.Dir(pend), 0o755)
+		if err := renameWrite(pend, strings.Join(ra, "\n")+"\n"); err != nil {
+			fmt.Fprintf(e.stdout, "FAIL exit %s: %s; nothing ended\n", x.unit, err)
+			return exitFail
+		}
 	}
-	if cmdEnd(e, []string{endA, endP}) != exitOK {
-		if *record {
+	if endSession(e, []string{endA, endP}, true) != exitOK {
+		if ra != nil {
 			os.Remove(pend)
 		}
 		fmt.Fprintf(e.stdout, "FAIL exit %s: end failed; nothing deleted\n", x.unit)
@@ -230,7 +240,7 @@ func cmdExit(e *env, args []string) int {
 	for _, f := range more {
 		os.Remove(f)
 	}
-	// C54, C90: under a doc= header taco owns the state file.
+	// Under a doc= header taco owns the state file.
 	if x.line != nil {
 		if b := x.line[8]; b != "-" && !filepath.IsAbs(b) && !strings.Contains("/"+b+"/", "/../") {
 			os.Remove(filepath.Join(root, b))
@@ -238,15 +248,12 @@ func cmdExit(e *env, args []string) int {
 		os.Remove(filepath.Join(root, "work", "scratch", "baseline-"+x.unit+".txt"))
 		os.Remove(scratchOf(root, "last", x.unit))
 		dropUnitLine(root, x.unit)
+		dropTmp(e, map[string]string{x.line[3]: root}, 0)
 		setHeader(root, "progress", now())
 	}
 	fmt.Fprintln(e.stdout, ok+" ended="+endA)
 	if *record {
-		code := cmdRecord(e, ra)
-		if code == exitOK {
-			os.Remove(pend)
-		}
-		return code
+		return cmdRecord(e, ra) // record removes the args file once its tail is done
 	}
 	return exitOK
 }
@@ -266,24 +273,14 @@ func (x *exitRun) fromLine(hd map[string]string) string {
 		return "no Commit prefix: line in " + x.doc
 	}
 	repo := x.line[4]
-	cands := []string{x.root}
-	for _, p := range children(readObj(filepath.Join(x.root, projectJSON)), x.root) {
-		cands = append(cands, p)
+	if c, ok := strings.CutSuffix(repo, "--"+slugOf(x.unit)); ok && repoDir(x.root, c) != "" {
+		repo, x.wt = c, true
 	}
-	for _, p := range cands {
-		if pp, err := filepath.EvalSymlinks(p); err == nil {
-			p = pp
+	if x.r = repoDir(x.root, repo); x.r != "" {
+		if pp, err := filepath.EvalSymlinks(x.r); err == nil {
+			x.r = pp
 		}
-		if filepath.Base(p) == repo {
-			x.r = p
-			break
-		}
-		if repo == filepath.Base(p)+"--"+slugOf(x.unit) {
-			x.r, x.wt = p, true
-			break
-		}
-	}
-	if x.r == "" {
+	} else {
 		return "the line's repo " + repo + " is neither this checkout, a child, nor a worktree of one"
 	}
 	if b := x.line[8]; b != "-" {
@@ -292,6 +289,53 @@ func (x *exitRun) fromLine(hd map[string]string) string {
 			return "no baseline file " + b
 		}
 		x.baseline = lines(string(bb))
+	}
+	return ""
+}
+
+// repoDir is the checkout a line's <repo> basename names: root or a
+// `children` root, as written; else "". taco check and spawn refuse a
+// basename two of them share, so it names one.
+func repoDir(root, repo string) string {
+	for _, p := range repoRoots(root) {
+		if filepath.Base(p) == repo || filepath.Base(realPath(p)) == repo {
+			return p
+		}
+	}
+	return ""
+}
+
+// repoRoots is root and its `children` roots, as written.
+func repoRoots(root string) []string {
+	return append([]string{root}, slices.Collect(maps.Values(children(readObj(filepath.Join(root, projectJSON)), root)))...)
+}
+
+// unitDir is the checkout a line's <repo> names: repoDir's, else a worktree
+// of one (`<its basename>--<slug>`, beside it); "" for none. Exit, the gate,
+// commit, record and the wait read a line's repo by it.
+func unitDir(root, repo string) string {
+	if d := repoDir(root, repo); d != "" {
+		return d
+	}
+	for _, p := range repoRoots(root) {
+		if strings.HasPrefix(repo, filepath.Base(p)+"--") {
+			return filepath.Join(filepath.Dir(p), repo)
+		}
+	}
+	return ""
+}
+
+// baseClash is two of root and its `children` roots that share a
+// basename, which a line's <repo> could not tell apart: "" when none do.
+func baseClash(root string) string {
+	seen := map[string]string{filepath.Base(root): "this checkout"}
+	ch := children(readObj(filepath.Join(root, projectJSON)), root)
+	for _, n := range slices.Sorted(maps.Keys(ch)) {
+		b := filepath.Base(ch[n])
+		if o := seen[b]; o != "" {
+			return fmt.Sprintf("%s and children.%s share the basename %s, which a unit's line names its repo by: rename a folder, or drop one from children", o, n, b)
+		}
+		seen[b] = "children." + n
 	}
 	return ""
 }
@@ -311,7 +355,6 @@ func (x *exitRun) resolve() string {
 				continue
 			}
 			if d := asMap(asMap(pj["child_harness"])[n]); d != nil {
-				x.ch = true
 				x.kdir, _ = d["kickoff_dir"].(string)
 				segs := "/" + x.kdir + "/"
 				if !relDir.MatchString(x.kdir) || strings.Contains(segs, "/./") || strings.Contains(segs, "/../") {
@@ -381,65 +424,113 @@ func exitChecks(e *env, x *exitRun, gate bool) (int, []string, []string) {
 	}
 
 	pfx, unit := x.pfx, x.unit
-	if subj := gitOut(r, "log", "-1", "--format=%s"); ahead && !strings.HasPrefix(subj, pfx+" "+unit+": ") {
-		fail("subject", fmt.Sprintf("last commit is %q, not \"%s %s: …\"", subj, pfx, unit))
+	// The unit's commits (a subject, never a body line, names them), walked
+	// from origin/main off main, from its checkout's branch in a worktree.
+	rng := "HEAD"
+	if x.wt {
+		rng = x.cb + "..HEAD"
+	} else if br != "main" && gitOut(r, "rev-parse", "-q", "--verify", "origin/main") != "" {
+		rng = "origin/main..HEAD"
+	}
+	hs := unitCommits(r, pfx, unit, rng)
+
+	// subject: a commit after the unit's newest one that touches a path not a
+	// record path is not the unit's last word, and FAILs naming it; a record
+	// commit after it (the coordinator's, beside the unit or after its end)
+	// does not. A unit with no commit passes here; porcelain reads its Writes:.
+	isRec := func(p string) bool {
+		return r == x.root && (p == filepath.Clean(x.doc) || recordPath(e, x.root, realPath(filepath.Join(r, p))))
+	}
+	recOnly := true // every commit after the unit's newest touches record paths only
+	if ahead && len(hs) > 0 {
+		var c string
+		for _, l := range strings.Split(gitOut(r, "log", "--format=%x00%h %s", "--name-only", "--diff-merges=first-parent", hs[0]+"..HEAD"), "\n") {
+			if s, ok := strings.CutPrefix(l, "\x00"); ok {
+				c = s
+			} else if l != "" && recOnly && !isRec(l) {
+				recOnly = false
+				fail("subject", fmt.Sprintf("commit %s after the unit's newest \"%s %s:\" commit touches %s, not a record path", c, pfx, unit, l))
+			}
+		}
 	}
 
-	// The unit's files: its commits' (a subject, never a body line, names
-	// them; a merge's are its diff against its first parent), walked from
-	// origin/main off main (F7); a parallel unit's net tree diff (F4).
-	var files, hs []string
+	// The unit's files: its commits' (a merge's are only those it changed
+	// against both parents, not what it merged in); a parallel unit's net
+	// tree diff.
+	var files []string
 	if x.wt {
 		files = strings.Fields(gitOut(r, "diff", "--name-only", x.cb, "HEAD"))
-	} else {
-		rng := "HEAD"
-		if br != "main" && gitOut(r, "rev-parse", "-q", "--verify", "origin/main") != "" {
-			rng = "origin/main..HEAD"
-		}
-		if hs = unitCommits(r, pfx, unit, rng); len(hs) > 0 {
-			seen := map[string]bool{}
-			for _, f := range strings.Fields(gitOut(r, append([]string{"log", "--no-walk=unsorted", "--name-only", "--format=", "--diff-merges=first-parent"}, hs...)...)) {
-				if !seen[f] {
-					seen[f] = true
-					files = append(files, f)
-				}
+	} else if len(hs) > 0 {
+		seen := map[string]bool{}
+		for _, f := range strings.Fields(gitOut(r, append([]string{"log", "--no-walk=unsorted", "--name-only", "--format=", "--diff-merges=combined"}, hs...)...)) {
+			if !seen[f] {
+				seen[f] = true
+				files = append(files, f)
 			}
-			sort.Strings(files)
 		}
+		sort.Strings(files)
 	}
 
-	// scope (D7): the files outside the step's Writes: line, listed for the
+	// scope: the files outside the step's Writes: line, listed for the
 	// executive to read against the YAML's resolved:, never a failure.
 	// A unit with no file here (it committed in a child) has nothing to read.
 	var out []string
-	writes, wok := writesLine(filepath.Join(x.root, x.doc), unit)
+	d, _ := readPlan(abs(x.root, x.doc))
+	b := d.findOr(unit)
+	wok := b != nil && b.writes
 	if len(files) > 0 {
-		if !wok {
+		switch t := d.passOf(unit); {
+		case b == nil && t != nil:
+			fail("scope", passLine(unit, t))
+		case !wok:
 			fail("scope", fmt.Sprintf("no Writes: line in the \"#### %s \" block of %s", unit, x.doc))
-		} else if out = outside(x.root, r, x.doc, writes, files); len(out) > 0 && !gate {
-			fmt.Fprintln(e.stdout, "outside="+strings.Join(out, ","))
+		default:
+			if out = outside(cmp.Or(b.dir, x.root), r, abs(x.root, x.doc), b.wtext, files); len(out) > 0 && !gate {
+				fmt.Fprintln(e.stdout, "outside="+strings.Join(out, ","))
+			}
 		}
 	}
 
-	// porcelain (F70): the header's doc and the ledger are the coordinator's
-	// unless Writes: names them; any other path outside Writes: the unit did
-	// not commit is not its own to clean.
+	// The restore: a record's change to a record path the unit's Writes:
+	// names waits at HEAD while the unit lives, so two writers never edit
+	// the file at once; it is brought to the disk
+	// before porcelain reads it, so it is not read as the unit's. In the Stop
+	// gate always (the unit's own session), in taco exit only while the
+	// unit's agent is not working (never under its editor).
+	if wok && r == x.root && (gate || x.line == nil || agentStatus(e, x.line[1]) != "working") {
+		h := gitOut(r, "rev-parse", "HEAD")
+		for _, p := range recordFiles(coordRoot(e, x.root)) {
+			if covers(b.paths, realPath(abs(r, p))) {
+				if err := restore(r, h, p); err != nil {
+					fail("porcelain", "the restore of "+p+": "+err.Error())
+				}
+			}
+		}
+	}
+
+	// porcelain: every record path is the coordinator's unless Writes: names
+	// it; any other path outside Writes: the unit did not commit is not its
+	// own to clean.
 	var beyond, foreign []string
 	st, _ := exec.Command("git", "-C", r, "status", "--porcelain").Output()
 	for _, l := range strings.Split(string(st), "\n") {
 		if len(l) < 4 {
 			continue
 		}
+		// The baseline names a path or a porcelain line (` M <path>`).
 		p, ok := l[3:], false
-		for _, b := range x.baseline {
-			ok = ok || strings.HasPrefix(p, b)
+		for _, bl := range x.baseline {
+			if porcelainLine.MatchString(bl) {
+				bl = bl[3:]
+			}
+			ok = ok || strings.HasPrefix(p, bl)
 		}
-		named := wok && len(outside(x.root, r, "", writes, []string{p})) == 0
+		named := wok && covers(b.paths, realPath(filepath.Join(r, p)))
 		switch {
 		case ok:
-		// F103: a loop's merge unit names them as its record (loops.md §6)
+		// A loop's merge unit names them as its record (loops.md §6)
 		// and commits none, so they stay the coordinator's beside it too.
-		case r == x.root && (p == filepath.Clean(x.doc) || p == "work/ledger.md") && (!named || strings.HasPrefix(unit, "M-")):
+		case isRec(p) && (!named || strings.HasPrefix(unit, "M-")):
 		case wok && !named && !slices.Contains(files, p):
 			foreign = append(foreign, p)
 		default:
@@ -453,47 +544,34 @@ func exitChecks(e *env, x *exitRun, gate bool) (int, []string, []string) {
 		fail("porcelain", "not yours: end with the YAML and blocked_on: naming it: "+strings.Join(foreign, " "))
 	}
 
-	// review (§8 row 9): at a review point, the verifier's SubagentStop in the
-	// unit's log since its start.
-	if x.line != nil {
-		if d, _ := readPlan(abs(x.root, x.doc)); d != nil {
-			if b := d.find(unit); b != nil && (b.review || b.skill == "/settle") && !reviewerRan(e, x.line[4], x.line[3]) {
-				fail("review", unit+" is a review point and its log holds no verifier SubagentStop: run the verifier (/implement §6)")
-			}
-		}
+	// review: at a review point, the verifier's SubagentStop in the unit's
+	// log since its start.
+	if x.line != nil && b != nil && (b.review || b.skill == "/settle") && !reviewerRan(e, x.line[4], x.line[3], x.line[5]) {
+		fail("review", unit+" is a review point and its log holds no verifier SubagentStop since its start, or that verifier started again: run the verifier agent over the diff since the review base (/implement §6; in a child, the kickoff's review line)")
 	}
 
-	// board (D5): a green full run on the tree as it stands (F70: the key
+	// board: a green full run on the tree as it stands (the key
 	// taco verify logs it under) in the board log, else run the board now, but
 	// not while another check fails.
-	// F8: a child on its own harness has no taco verify; the coordinating
-	// root's board boards it: its last full run green, and logged no earlier
-	// than the child's last "<PREFIX> <unit>:" commit (exit-check.sh's rule).
-	if ahead && x.ch {
-		last := "HEAD"
-		if len(hs) > 0 {
-			last = hs[0]
+	// A child on its own harness is boarded the same way, by the
+	// child_harness.<n>.board its coordinating root names (taco verify --root).
+	// A unit with no commit has no board check of its own; one whose later
+	// commits touch record paths only is boarded by its newest commit's tree.
+	ahead = ahead && len(hs) > 0
+	if ahead {
+		tree, own := treeKey(r), ""
+		if recOnly {
+			own = gitOut(r, "rev-parse", hs[0]+"^{tree}")
 		}
-		ct, _ := strconv.ParseInt(gitOut(r, "log", "-1", "--format=%ct", last), 10, 64)
-		cu := time.Unix(ct, 0).UTC().Format("20060102T150405Z")
-		switch id, green := lastRun(x.root); {
-		case id == "":
-			fail("board", "no full run in the root's work/scratch/verify.log: run taco verify in "+x.root)
-		case !green:
-			fail("board", "the root's run "+id+" is red: fix it and run taco verify in "+x.root)
-		case len(id) < 16 || id[:16] < cu:
-			fail("board", "the root's run "+id+" is older than the unit's commit ("+cu+"): run taco verify in "+x.root)
-		}
-	} else if ahead {
-		tree := treeKey(r)
 		switch {
 		case len(tree) >= 12 && boardLogged(r, tree[:12]):
+		case len(own) >= 12 && boardLogged(r, own[:12]):
 		case gate:
 			fail("board", "no green full run on the tree as it stands in work/scratch/verify.log: close with taco commit")
 		case fails > 0:
 			fmt.Fprintln(e.stdout, "SKIP board: no green run on the tree as it stands in the board log, and none is run while another check fails")
 		default:
-			if why := runBoard(r); why != "" {
+			if why := runBoard(x.root, r); why != "" {
 				fail("board", why)
 			}
 		}
@@ -511,6 +589,24 @@ func unitCommits(r, pfx, unit, rng string) []string {
 		}
 	}
 	return hs
+}
+
+// dirtyWrites is the paths porcelain lists in x.r that the unit's Writes:
+// names (the gate's remedy commits them).
+func (x *exitRun) dirtyWrites() []string {
+	d, _ := readPlan(abs(x.root, x.doc))
+	b := d.findOr(x.unit)
+	if b == nil || !b.writes {
+		return nil
+	}
+	var out []string
+	st, _ := exec.Command("git", "-C", x.r, "status", "--porcelain").Output()
+	for _, l := range strings.Split(string(st), "\n") {
+		if len(l) > 3 && covers(b.paths, realPath(filepath.Join(x.r, l[3:]))) {
+			out = append(out, l[3:])
+		}
+	}
+	return out
 }
 
 // commits is the unit's commits in the checkout its line names (a parallel
@@ -546,7 +642,7 @@ func homeBranch(root string) string {
 // test's kill).
 var invHook = func() {}
 
-// editInv is the one inventory writer (F83): under a lock on
+// editInv is the one inventory writer: under a lock on
 // work/scratch/executive.lock it reads the inventory ("" when absent), takes
 // f's text, and replaces the file whole by a temp file and a rename, so two
 // writers never lose each other's line and a kill between the steps leaves
@@ -649,21 +745,30 @@ func lines(s string) []string {
 	return out
 }
 
-// reviewerRan reports whether session sid's taco log (repo's) holds a
-// verifier's SubagentStop.
-func reviewerRan(e *env, repo, sid string) bool {
+// reviewerRan reports whether session sid's taco log (repo's) holds, since
+// since (a unit line's started, "" for all), a verifier's SubagentStop with no
+// later start of that agent (an interim stop is not its report).
+func reviewerRan(e *env, repo, sid, since string) bool {
 	b, _ := os.ReadFile(logPath(e, repo, sid))
+	ran := false
+	last := ""
 	for _, l := range strings.Split(string(b), "\n") {
-		var r struct{ Kind, Event, Atype string }
-		if json.Unmarshal([]byte(l), &r) == nil && r.Kind == "event" && r.Event == "SubagentStop" && r.Atype == "verifier" {
-			return true
+		var r struct{ T, Kind, Event, Atype, Aid string }
+		if json.Unmarshal([]byte(l), &r) != nil || r.Kind != "event" || r.Atype != "verifier" || len(r.T) >= 19 && r.T[:19]+"Z" < since {
+			continue
+		}
+		switch {
+		case r.Event == "SubagentStop":
+			ran, last = true, r.Aid
+		case r.Event == "SubagentStart" && r.Aid == last:
+			ran = false
 		}
 	}
-	return false
+	return ran
 }
 
 // readinessYAML is text's readiness YAML and its verdict, "" when text holds
-// none (F71): it starts at the last line that is verdict: with one of the
+// none: it starts at the last line that is verdict: with one of the
 // five verdicts (any case, quotes and trailing words trimmed, the line
 // rewritten bare) and ends at a code fence or the text's end.
 func readinessYAML(text string) (string, string) {
@@ -696,13 +801,14 @@ func savedYAML(root, unit string) string {
 }
 
 // yamlKeys are a readiness YAML's top-level keys (readiness-report.md).
-var yamlKeys = []string{"verdict", "checks", "resolved", "blocked_on", "deferred", "unassessed", "next"}
+var yamlKeys = []string{"verdict", "checks", "resolved", "findings", "blocked_on", "deferred", "unassessed", "next"}
 
 var topKey = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_-]*):`)
 
 // yamlFaults are what a unit can fix in a GREEN readiness YAML before wait
 // clears it: no evidence id for record's tick, a top-level key outside the
-// seven (a misspelled blocked_on: would hide its blocker).
+// eight (a misspelled blocked_on: would hide its blocker), a finding that
+// names no route (the executive routes each by it).
 // own is the unit's commits.
 func yamlFaults(y string, own []string) []string {
 	var out []string
@@ -714,87 +820,130 @@ func yamlFaults(y string, own []string) []string {
 			out = append(out, fmt.Sprintf("FAIL yaml: top-level key %s: is not one of %s", m[1], strings.Join(yamlKeys, ", ")))
 		}
 	}
+	for i, f := range yamlItems(y, "findings") {
+		if !findingRoute.MatchString(f) {
+			out = append(out, fmt.Sprintf("FAIL yaml: findings: item %d names no route 1-4", i+1))
+		}
+	}
 	return out
 }
 
-// yamlKey is the value of key in a readiness YAML, its continuation lines
-// (indented, or a list) joined by spaces.
+// yamlKey is the value of key in a readiness YAML, its list items joined by
+// "; " (yamlItems).
 func yamlKey(y, key string) string {
+	return strings.Join(yamlItems(y, key), "; ")
+}
+
+// blockScalar is a folded or literal block scalar's header: `>` or `|`, with
+// an optional indentation digit and chomping sign in either order.
+var blockScalar = regexp.MustCompile(`^[|>]([1-9][+-]?|[+-][1-9]?)?$`)
+
+// yamlItems is key's value in a readiness YAML as text: each list item one
+// string, a scalar one string. A wrapped line continues its item with a space;
+// a folded block scalar (`>`, `>-`, …) is its lines folded so, a blank line
+// kept as a line break; a literal one (`|`, `|-`, …) keeps its line breaks;
+// either reads the same chomped or not, with no trailing break.
+func yamlItems(y, key string) []string {
 	var out []string
-	in := false
+	in, block, folded := false, false, false
+	var buf []string // a block scalar's lines, its indentation still on them
+	flush := func() {
+		if !block {
+			return
+		}
+		ind := -1
+		for _, l := range buf {
+			if t := strings.TrimLeft(l, " \t"); t != "" && (ind < 0 || len(l)-len(t) < ind) {
+				ind = len(l) - len(t)
+			}
+		}
+		text := ""
+		for _, l := range buf {
+			if ind >= 0 && len(l) >= ind {
+				l = l[ind:]
+			} else {
+				l = strings.TrimSpace(l)
+			}
+			switch {
+			case !folded:
+				text += "\n" + l
+			case l == "":
+				text += "\n"
+			case strings.HasSuffix(text, "\n"):
+				text += l
+			default:
+				text += " " + l
+			}
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			out = append(out, text)
+		}
+		block, buf = false, nil
+	}
+	// item starts a list item or the key's own value v: a block scalar's
+	// header opens its lines, anything else is the item's text.
+	item := func(v string) {
+		if blockScalar.MatchString(v) {
+			block, folded = true, v[0] == '>'
+			return
+		}
+		if v != "" {
+			out = append(out, v)
+		}
+	}
 	for _, l := range strings.Split(y, "\n") {
 		if v, ok := strings.CutPrefix(l, key+":"); ok {
+			flush()
 			in = true
-			if v = strings.TrimSpace(v); v != "" && v != "|" && v != ">" {
-				out = append(out, v)
-			}
+			item(strings.TrimSpace(v))
 			continue
-		}
-		if in && l != "" && (l[0] == ' ' || l[0] == '\t' || l[0] == '-') {
-			out = append(out, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")))
-			continue
-		}
-		in = false
-	}
-	return strings.Join(out, "; ")
-}
-
-// writesLine is the text after "Writes:" in the "#### <unit> " block of doc,
-// at column 0 or as a "- **Writes:**" bullet (F6).
-func writesLine(doc, unit string) (string, bool) {
-	f, err := os.Open(doc)
-	if err != nil {
-		return "", false
-	}
-	defer f.Close()
-	in := false
-	s := bufio.NewScanner(f)
-	s.Buffer(nil, 1<<20)
-	for s.Scan() {
-		l := s.Text()
-		if strings.HasPrefix(l, "#### "+unit+" ") {
-			in = true
-			continue
-		}
-		if in && strings.HasPrefix(l, "#") {
-			return "", false
-		}
-		if in && writesRE.MatchString(l) {
-			_, w, _ := strings.Cut(l, "Writes:")
-			return strings.TrimPrefix(w, "**"), true
-		}
-	}
-	return "", false
-}
-
-// outside is the files (relative to r) no token of the Writes: prose names:
-// a token names a file by its path from r or from root, a folder above it,
-// or, a bare upper-case word, its stem (README names README.md). A token
-// naming a repo root names nothing; the doc (the record) is always in scope.
-func outside(root, r, doc, writes string, files []string) []string {
-	var toks []string
-	for _, t := range strings.FieldsFunc(writes, func(c rune) bool { return strings.ContainsRune(" \t,;`()", c) }) {
-		t = strings.TrimRight(t, ".:")
-		if t == "" {
-			continue
-		}
-		if p := filepath.Clean(abs(root, t)); p == root || p == r {
-			continue
-		}
-		toks = append(toks, t)
-	}
-	var out []string
-	for _, f := range files {
-		cands := []string{f, rel(root, filepath.Join(r, f))}
-		in := cands[1] == filepath.Clean(doc)
-		for _, t := range toks {
-			for _, c := range cands {
-				stem := strings.TrimSuffix(filepath.Base(c), filepath.Ext(c))
-				in = in || c == t || strings.HasPrefix(c, strings.TrimSuffix(t, "/")+"/") ||
-					(!strings.ContainsAny(t, "./") && t == strings.ToUpper(t) && t == stem && filepath.Dir(c) == ".")
-			}
 		}
 		if !in {
+			continue
+		}
+		indented := l != "" && (l[0] == ' ' || l[0] == '\t')
+		t := strings.TrimSpace(l)
+		switch {
+		case block && (indented || t == ""):
+			buf = append(buf, l)
+		case t == "":
+		case indented && !strings.HasPrefix(t, "- ") && t != "-" && len(out) > 0:
+			out[len(out)-1] += " " + t // a wrapped line
+		case indented || l[0] == '-':
+			flush()
+			item(strings.TrimSpace(strings.TrimPrefix(t, "-")))
+		default:
+			flush()
+			in = false
+		}
+	}
+	flush()
+	for i, s := range out { // a quoted scalar is its text
+		if len(s) > 1 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
+			if u, err := strconv.Unquote(s); err == nil && s[0] == '"' {
+				out[i] = u
+			} else {
+				out[i] = s[1 : len(s)-1]
+			}
+		}
+	}
+	return out
+}
+
+// porcelainLine is a `git status --porcelain` line: two status columns, a space.
+var porcelainLine = regexp.MustCompile(`^[ MTADRCU?!]{2} `)
+
+// outside is the files (relative to r) the Writes: text does not name, its
+// list read from root (the block's Session: directory, else the doc's
+// checkout) as the doc reader does (writesList); the doc (the record) is
+// always in scope.
+func outside(root, r, doc, writes string, files []string) []string {
+	ps, _ := writesList(root, abs(root, doc), writes)
+	ps = append(ps, realPath(abs(root, doc)))
+	rr := realPath(r)
+	var out []string
+	for _, f := range files {
+		if !covers(ps, realPath(filepath.Join(rr, f))) {
 			out = append(out, f)
 		}
 	}
@@ -803,7 +952,7 @@ func outside(root, r, doc, writes string, files []string) []string {
 
 // boardLogged reports whether r's board log holds a full run on tree whose
 // stages all exited 0 with no SKIP. taco verify logs the run's opener and each
-// stage's block, not its result line (A3), so a run is green when it logged
+// stage's block, not its result line, so a run is green when it logged
 // every stage r's project.json declares (corpus, harness, then each stage;
 // a stage NOTRUN after a red one is not logged) and each exited 0.
 func boardLogged(r, tree string) bool {
@@ -822,13 +971,6 @@ func loggedRun(r, tree string) string {
 	return green
 }
 
-// lastRun is the id of the last full run in r's board log, "" if none, and
-// whether it is green.
-func lastRun(r string) (id string, green bool) {
-	scanRuns(r, func(i string, ok bool) { id, green = i, ok })
-	return id, green
-}
-
 // scanRuns calls f with each full run's id in r's board log and whether it
 // is green.
 func scanRuns(r string, f func(id string, green bool)) {
@@ -837,7 +979,7 @@ func scanRuns(r string, f func(id string, green bool)) {
 		return
 	}
 	pj := readObj(filepath.Join(r, projectJSON))
-	want := 1
+	want := 1 // harness; a child on its own harness logs its one board stage
 	if asMap(pj["corpus"]) != nil {
 		want++
 	}
@@ -865,11 +1007,12 @@ func scanRuns(r string, f func(id string, green bool)) {
 	end()
 }
 
-// runBoard runs r's board, `taco verify` in process, and returns "" when it
-// is green, else its last line.
-func runBoard(r string) string {
+// runBoard runs r's board, `taco verify --root r` in process from the
+// coordinating root (whose child_harness names a child's board), and returns
+// "" when it is green, else its last line.
+func runBoard(root, r string) string {
 	var out bytes.Buffer
-	if cmdVerify(&env{nil, &out, &out, r, os.Getenv}, nil) == exitOK {
+	if cmdVerify(&env{nil, &out, &out, root, os.Getenv}, []string{"--root", r}) == exitOK {
 		return ""
 	}
 	return "no green run on the tree as it stands in the board log, and the board run now is red: " + lastNonEmpty(out.String())
@@ -879,7 +1022,8 @@ func runBoard(r string) string {
 // (on br; cb is a parallel unit's parent checkout branch, else ""): a live
 // loop's run/<id> and a live parallel unit's unit/… are checked out in a
 // linked worktree (every entry of the list but the first). spawn's
-// precondition refuses the same (F93).
+// precondition refuses the same. A branch whose merge into main changes
+// nothing (a squash-merged one) is not stray.
 func strays(r, br, cb string) []string {
 	var loops, units []string
 	n := 0
@@ -903,6 +1047,7 @@ func strays(r, br, cb string) []string {
 	for _, b := range loops {
 		okr["origin/"+b] = true
 	}
+	mt := gitOut(r, "rev-parse", "main^{tree}")
 	var out []string
 	for _, k := range []struct {
 		check, refs string
@@ -910,19 +1055,27 @@ func strays(r, br, cb string) []string {
 	}{{"branches", "refs/heads", okb}, {"remotes", "refs/remotes", okr}} {
 		var stray []string
 		for _, b := range strings.Fields(gitOut(r, "for-each-ref", "--format=%(refname:short)", k.refs)) {
-			if !k.ok[b] {
+			if !k.ok[b] && (mt == "" || gitOut(r, "merge-tree", "--write-tree", "main", b) != mt) {
 				stray = append(stray, b)
 			}
 		}
-		if len(stray) > 0 {
-			out = append(out, k.check+": stray: "+strings.Join(stray, " "))
+		if len(stray) == 0 {
+			continue
 		}
+		fix := "git -C " + r + " branch -D " + strings.Join(stray, " ")
+		if k.refs == "refs/remotes" {
+			fix = "git -C " + r + " push origin --delete"
+			for _, b := range stray {
+				fix += " " + strings.TrimPrefix(b, "origin/")
+			}
+		}
+		out = append(out, k.check+": stray: "+strings.Join(stray, " ")+" (merge it into main, or drop it: "+fix+")")
 	}
 	return out
 }
 
 // liveInCwd is the first inventory unit line whose repo is name and whose
-// session herdr does not report gone (F14: a unit ended by hand keeps its
+// session herdr does not report gone (a unit ended by hand keeps its
 // line), "" if none.
 func liveInCwd(e *env, root, name string) string {
 	b, _ := os.ReadFile(filepath.Join(root, "work", "scratch", "executive.md"))

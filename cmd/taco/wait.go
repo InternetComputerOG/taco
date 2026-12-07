@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,27 +28,33 @@ import (
 
 var (
 	waitPoll   = 2 * time.Second // a var so the tests poll fast
+	fetchedAt  time.Time         // the wait's last fetch for a run's merge
+	// outsideWait is a row next holds on an ask or a run's merge; open
+	// findings are not: only the executive edits the register (ship F3).
+	outsideWait = regexp.MustCompile(`^WAIT \S+: (?:ask \S+ is not answered|run \S+ is not merged)$`)
 	usageReset = regexp.MustCompile(`(?i)\bresets?(?: at)?(?: ([a-z]{3})[a-z]* (\d{1,2}),?)? (\d{1,2})(?::(\d{2}))?\s*([ap]m)?(?: \(([^)]+)\))?`)
 	screenYAML = regexp.MustCompile(`^\s*(?:[●⏺] )?verdict: (` + verdicts + `)\s*(?:│.*)?$`)
 )
 
 const (
 	dialogAfter = 60 * time.Second // compare F3: a prompt the side clears itself
+	// a permission request is a dialog on screen at once (the client draws it
+	// while the hooks run) unless permit's record, which lands within
+	// milliseconds of the log's, says it allowed it.
+	permitGrace = 2 * time.Second
 	gateGrace   = 10 * time.Second // a Stop's stop-gate record follows it
 	stuckFails  = 10               // C55: failed tool calls running
 	stuckAge    = 3 * time.Hour    // C55: since the later of the start and the last commit
-	// F54: how long a unit's background task may still wake it. In the taco
-	// logs of 2026-11-24/25, a unit's 120 Stops with one (sessions that ran no
-	// taco wait or watch) were all woken within 668 s (p95 235 s, p99 313 s:
-	// verifiers, test runs); an executive's wait or R.4's watch runs for hours.
+	// how often a subagent's dialog already reported is reported again: an
+	// approved call that runs long logs nothing until it ends.
 	bgWake = 15 * time.Minute
 )
 
 // logRec is one taco log record: names and sizes only (v001.logging).
 type logRec struct {
 	Kind, Event, Hook, Tool, Decision, T string
-	Aid                                  string // set on a subagent's own events
-	Tuid, Text                           string
+	Aid                                  string  // set on a subagent's own events
+	Tuid, Text, Req                      string  // Req: what the request permit read asked
 	Verdict                              *string // the stop gate's read of a unit's last message (F71)
 	N                                    map[string]float64
 	F                                    map[string]any
@@ -56,9 +63,13 @@ type logRec struct {
 }
 
 // readLog is the log at path, each complete line a record with its offsets.
+// A Stop's task that a Bash PostToolUse before it says Claude Code moved to
+// the background (f.moved, its id) is marked moved, with that call's
+// command as cmd (F8).
 func readLog(path string) []logRec {
 	b, _ := os.ReadFile(path)
 	var out []logRec
+	moved := map[any]string{} // task id: the command
 	for off := 0; ; {
 		i := bytes.IndexByte(b[off:], '\n')
 		if i < 0 {
@@ -68,6 +79,17 @@ func readLog(path string) []logRec {
 		if json.Unmarshal(b[off:off+i], &r) == nil {
 			r.start, r.end = int64(off), int64(off+i+1)
 			r.at, _ = time.Parse(time.RFC3339Nano, r.T)
+			if id, ok := r.F["moved"]; ok && r.is("PostToolUse") {
+				moved[id] = r.Text
+			}
+			ts, _ := r.F["tasks"].([]any)
+			for _, t := range ts {
+				if m, _ := t.(map[string]any); m != nil {
+					if c, ok := moved[m["id"]]; ok {
+						m["moved"], m["cmd"] = true, c
+					}
+				}
+			}
 			out = append(out, r)
 		}
 		off += i + 1
@@ -76,10 +98,35 @@ func readLog(path string) []logRec {
 
 func (r logRec) is(ev string) bool { return r.Kind == "event" && r.Event == ev }
 
-// bg reports a Stop with a background task (F54): Claude Code's
-// background_tasks list, logged as its JSON size, is 2 ("[]") with none,
-// ≈150 with one, ≈270 with two.
-func (r logRec) bg() bool { return r.N["background_tasks"] > 2 }
+// bg reports a Stop beside a background task still running that the
+// session asked to run there. The log keeps each task's id and status
+// (f.tasks); a record from before that keeps only the list's JSON size, 2
+// ("[]") with none. The task's end wakes the session with a prompt, an act
+// that moves the wait past this Stop. A Bash call Claude Code moved there
+// (moved) holds nothing (F8): the turn ended on a command it never meant to
+// leave running.
+func (r logRec) bg() bool {
+	ts, ok := r.F["tasks"].([]any)
+	if !ok {
+		return r.N["background_tasks"] > 2
+	}
+	return slices.ContainsFunc(ts, func(t any) bool {
+		m, _ := t.(map[string]any)
+		return m["status"] == "running" && m["moved"] != true
+	})
+}
+
+// moved is each running task of a Stop that Claude Code moved to the
+// background from a Bash call not asked to run there, as "<id> (<command>)".
+func (r logRec) moved() (out []string) {
+	ts, _ := r.F["tasks"].([]any)
+	for _, t := range ts {
+		if m, _ := t.(map[string]any); m["status"] == "running" && m["moved"] == true {
+			out = append(out, fmt.Sprintf("%v (%v)", m["id"], m["cmd"]))
+		}
+	}
+	return out
+}
 
 // lastStop is the last Stop record of the log at path.
 func lastStop(path string) (s logRec) {
@@ -94,16 +141,18 @@ func lastStop(path string) (s logRec) {
 // acts reports an event of the main session acting: not a Notification, nor
 // the MessageDisplay Claude Code logs with each Stop, which would hide that
 // Stop, nor a subagent's or background task's event (F40: a background
-// verifier's SubagentStop after the Stop).
+// verifier's SubagentStop after the Stop), nor a ConfigChange, another
+// process writing a settings file (ship F10, F15: it re-told a standing
+// event).
 func (r logRec) acts() bool {
 	switch r.Event {
-	case "Notification", "MessageDisplay", "SubagentStart", "SubagentStop", "TaskCompleted", "InstructionsLoaded":
+	case "Notification", "MessageDisplay", "SubagentStart", "SubagentStop", "TaskCompleted", "InstructionsLoaded", "ConfigChange":
 		return false
 	}
 	return r.Kind == "event" && r.Aid == ""
 }
 
-// failed reports a failed tool call: C55's streak.
+// failed reports a failed tool call: a streak, counted per agent.
 func (r logRec) failed() bool {
 	return r.is("PostToolUseFailure") || r.is("PermissionDenied") || r.Kind == "hook" && r.Decision == "deny"
 }
@@ -124,10 +173,22 @@ func (l look) ev(cursor int64, phase, event, text string) look {
 	return l
 }
 
-// openAsks is each subagent's PermissionRequest in recs that is still open.
+// allowed reports that permit answered recs[i], a PermissionRequest: its
+// record of the same agent, tool and request, within gateGrace, says allow.
+func allowed(recs []logRec, i int) bool {
+	r := recs[i]
+	return slices.ContainsFunc(recs, func(x logRec) bool {
+		d := x.at.Sub(r.at)
+		return x.Kind == "hook" && x.Hook == "permit" && x.Decision == "allow" && x.Aid == r.Aid && x.Tool == r.Tool && x.Req == r.Text &&
+			d < gateGrace && d > -gateGrace
+	})
+}
+
+// openAsks is each subagent's PermissionRequest in recs that is still open
+// and that permit did not answer.
 func openAsks(recs []logRec) (open []logRec) {
 	for i, r := range recs {
-		if r.is("PermissionRequest") && r.Aid != "" && askOpen(recs, i) {
+		if r.is("PermissionRequest") && r.Aid != "" && askOpen(recs, i) && !allowed(recs, i) {
 			open = append(open, r)
 		}
 	}
@@ -176,11 +237,11 @@ func askMark(root, unit string) string {
 	return filepath.Join(root, "work", "scratch", "event-"+unit+"-ask.md")
 }
 
-// askLook is l with the DIALOG of one of u's open subagent requests: one not
-// reported yet once it is dialogAfter old, else a reported one bgWake after
-// the last print (an approved call that runs long logs nothing until it
-// ends). It reads no herdr state, and leaves the line's cursor and phase, and
-// so the event they hold, as they are.
+// askLook is l with the DIALOG of one of u's open subagent requests, naming
+// what it asks: one not reported yet once it is permitGrace old, else a
+// reported one bgWake after the last print (an approved call that runs long
+// logs nothing until it ends). It reads no herdr state, and leaves the line's
+// cursor and phase, and so the event they hold, as they are.
 func askLook(root string, u []string, l look, open []logRec, now time.Time) look {
 	b, _ := os.ReadFile(askMark(root, u[0]))
 	sid, end, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
@@ -191,9 +252,9 @@ func askLook(root string, u []string, l look, open []logRec, now time.Time) look
 	fi, err := os.Stat(askMark(root, u[0]))
 	quiet := err == nil && ago(now, fi.ModTime()) < bgWake
 	for _, r := range open {
-		if r.end > last && ago(now, r.at) >= dialogAfter || r.end <= last && !quiet {
+		if r.end > last && ago(now, r.at) >= permitGrace || r.end <= last && !quiet {
 			l.ask = max(last, r.end)
-			l.event = fmt.Sprintf("DIALOG %s %s", u[0], or(r.Tool))
+			l.event, l.text = fmt.Sprintf("DIALOG %s %s", u[0], or(r.Tool)), r.Text
 			if r.end > last {
 				break // a new one before a reported one
 			}
@@ -204,11 +265,20 @@ func askLook(root string, u []string, l look, open []logRec, now time.Time) look
 
 // readUnit is mainLook's read of u's main session, else askLook's of its
 // subagents. A clear beside a request that may be on screen is put off: the
-// end's /exit would answer it unread.
+// end's /exit would answer it unread; an IDLE beside one waits for it, the
+// Stop read again once it is answered.
 func readUnit(e *env, root string, u []string, now time.Time) look {
 	recs := readLog(logPath(e, u[4], u[3]))
 	open := openAsks(recs)
+	if exists(streamOf(root, u[0])) {
+		open = nil // headless: a request is denied, never drawn; DENIED is mainLook's
+	}
 	l := mainLook(e, root, u, now, len(open) > 0)
+	if strings.HasPrefix(l.event, "IDLE ") && len(open) > 0 {
+		if a := askLook(root, u, look{cursor: mustInt(u[9]), phase: u[6], redirects: u[7]}, open, now); a.event != "" {
+			return a
+		}
+	}
 	if l.clear {
 		if len(open) == 0 {
 			return l
@@ -228,18 +298,27 @@ func mainLook(e *env, root string, u []string, now time.Time, ask bool) look {
 	cur, _ := strconv.ParseInt(u[9], 10, 64)
 	l := look{cursor: cur, phase: u[6], redirects: u[7]}
 	path := logPath(e, u[4], u[3])
+	// a headless unit is read from its log and its stream alone, never
+	// from herdr's agent_status, which reads unknown for the whole run.
+	h := exists(streamOf(root, u[0]))
 	fi, err := os.Stat(path)
 	if err != nil {
+		if h {
+			return l // started, not yet logging
+		}
 		return herdrLook(e, root, u, l)
 	}
 	if fi.Size() < cur {
 		l.cursor = 0
 	}
+	if fi.Size() == l.cursor && h {
+		return l
+	}
 	if fi.Size() == l.cursor {
 		blk, isBlk := strings.CutPrefix(l.phase, "blk:")
 		if l.phase == "work" || isBlk {
 			st := agentStatus(e, u[1])
-			// F47: a dialog that logs no PermissionRequest; the phase blk:<t>
+			// a dialog that logs no PermissionRequest; the phase blk:<t>
 			// keeps when herdr first read the pane blocked.
 			if st == "blocked" && ask {
 				l.phase = "work" // the open request explains it
@@ -254,34 +333,35 @@ func mainLook(e *env, root string, u []string, now time.Time, ask bool) look {
 				return l
 			}
 			l.phase = "work"
-			// F40: nothing logged past the cursor, yet herdr says the turn ended:
+			// nothing logged past the cursor, yet herdr says the turn ended:
 			// a missed Stop is read once from the transcript, as herdrLook does.
 			if st == "idle" || st == "done" {
-				s := lastStop(path) // F5, F54: its background task may still wake the unit
-				return stopLook(e, root, u, l, s.bg() && ago(now, s.at) < bgWake, transcriptLast(e, u[3]))
+				// its background task still running holds the turn's end
+				return stopLook(e, root, u, l, lastStop(path), transcriptLast(e, u[3]))
 			}
 		}
 		return l
 	}
 	recs := readLog(path)
-	streak, active := 0, false
+	streak, active := map[string]int{}, false // by agent: "" is the main session
 	for i, r := range recs {
 		if r.failed() {
-			streak++
+			streak[r.Aid]++
 		} else if r.is("PostToolUse") {
-			streak = 0
+			streak[r.Aid] = 0
 		}
 		if r.end <= l.cursor {
 			continue
 		}
-		// moved: a later event, so the session went on past r.
-		moved := slices.ContainsFunc(recs[i+1:], logRec.acts)
+		// moved: a later event, so the session went on past r; a headless
+		// unit's SessionEnd ends every run, so it moves past nothing.
+		moved := slices.ContainsFunc(recs[i+1:], func(x logRec) bool { return x.acts() && !(h && x.is("SessionEnd")) })
 		switch {
-		case r.failed() && streak == stuckFails:
-			return l.ev(r.end, "STUCK", fmt.Sprintf("STUCK %s %d failed tool calls running", u[0], streak), "")
-		case r.is("PermissionRequest") && r.Aid == "" && !moved:
+		case r.failed() && streak[r.Aid] == stuckFails:
+			return l.ev(r.end, "STUCK", fmt.Sprintf("STUCK %s %d failed tool calls running", u[0], stuckFails), "")
+		case r.is("PermissionRequest") && r.Aid == "" && !moved && !allowed(recs, i) && !h:
 			if r.Tool == "ExitPlanMode" {
-				// R.3 (F27): each plan this session showed before this one was
+				// each plan this session showed before this one was
 				// redirected (an approved plan leaves plan mode); the count lives
 				// in the line, so no compaction loses it, and the third is a stall.
 				n := 0
@@ -298,31 +378,46 @@ func mainLook(e *env, root string, u []string, now time.Time, ask bool) look {
 				if n >= 3 {
 					return l.ev(r.end, "STUCK", fmt.Sprintf("STUCK %s %d plan redirects", u[0], n), "")
 				}
-				return l.ev(r.end, "PLAN", fmt.Sprintf("PLAN %s plan=%s redirects=%d", u[0], planFile(root, u), n), "")
+				return l.ev(r.end, "PLAN", fmt.Sprintf("PLAN %s plan=%s redirects=%d", u[0], dialogPlan(root, r), n), "")
 			}
-			if ago(now, r.at) < dialogAfter {
-				l.cursor = r.start // read it again until it closes or turns 60 s old
+			if ago(now, r.at) < permitGrace {
+				l.cursor = r.start // read it again until permit's record can be read
 				return l
 			}
-			return l.ev(r.end, "DIALOG", fmt.Sprintf("DIALOG %s %s", u[0], or(r.Tool)), "")
+			return l.ev(r.end, "DIALOG", fmt.Sprintf("DIALOG %s %s", u[0], or(r.Tool)), r.Text)
 		case r.is("StopFailure") && !moved:
 			msg := transcriptLast(e, u[3])
 			er, _ := r.F["error"].(string)
+			end := r.end
+			if h {
+				// told once the run's SessionEnd follows, at the cursor
+				// past it, so that SessionEnd is no GONE; the process is gone,
+				// so nothing goes on by itself at a reset: an IDLE naming it.
+				k := slices.IndexFunc(recs[i+1:], func(x logRec) bool { return x.is("SessionEnd") })
+				if k < 0 {
+					l.cursor = r.start
+					return l
+				}
+				end = recs[i+1+k].end
+			}
 			if !strings.Contains(er, "limit") {
-				return l.ev(r.end, "IDLE", fmt.Sprintf("IDLE %s StopFailure %s", u[0], or(er)), tail(msg, 20))
+				return l.ev(end, "IDLE", fmt.Sprintf("IDLE %s StopFailure %s", u[0], or(er)), tail(msg, 20))
 			}
 			reset, ok := usageResetAt(msg, r.at)
 			if !ok {
-				// F20: a limit whose reset cannot be read is still the hold,
+				// a limit whose reset cannot be read is still the hold,
 				// never RESUMED; the dialog's paid option is no driver's.
-				return l.ev(r.end, "IDLE", fmt.Sprintf("IDLE %s usage limit, reset unknown: wait, never buy usage", u[0]), tail(msg, 20))
+				return l.ev(end, "IDLE", fmt.Sprintf("IDLE %s usage limit, reset unknown: wait, never buy usage", u[0]), tail(msg, 20))
+			}
+			if h {
+				return l.ev(end, "IDLE", fmt.Sprintf("IDLE %s usage limit, reset %s: its run has ended; send it back after the reset", u[0], reset.UTC().Format(time.RFC3339)), tail(msg, 20))
 			}
 			l.cursor, l.phase = r.end, "hold:"+reset.Add(5*time.Minute).UTC().Format(time.RFC3339)
 			return l
-		case r.is("SessionEnd"):
+		case r.is("SessionEnd") && !moved: // a resume of the same session acts on
 			return l.ev(r.end, "GONE", fmt.Sprintf("GONE %s sid=%s", u[0], u[3]), savedYAML(root, u[0]))
 		case r.is("Stop") && !moved:
-			// The Stop's gate record follows it, or (F86) lands just before
+			// The Stop's gate record follows it, or lands just before
 			// it, for the same message.
 			var g *logRec
 			for j := range recs[i+1:] {
@@ -350,12 +445,30 @@ func mainLook(e *env, root string, u []string, now time.Time, ask bool) look {
 				l.cursor = r.start
 				return l
 			}
-			hold := r.bg() && ago(now, r.at) < bgWake
-			if s := stopLook(e, root, u, l.ev(r.end, "work", "", ""), hold, gateMsg(e, root, u, g)); !hold || s.clear {
+			end := r.end
+			if h {
+				// told once its process has ended (a live task keeps it
+				// running, and wakes it), so the act's send-back can run in its pane;
+				// one kept alive only by a command Claude Code moved to the
+				// background is told at the Stop (F8).
+				k := slices.IndexFunc(recs[i+1:], func(x logRec) bool { return x.is("SessionEnd") })
+				if k >= 0 {
+					end = recs[i+1+k].end
+				} else if r.bg() || len(r.moved()) == 0 {
+					l.cursor = r.start
+					return l
+				}
+			}
+			s := stopLook(e, root, u, l.ev(end, "work", "", ""), r, gateMsg(e, root, u, g))
+			if d, tools := denials(root, u[0], recs[:i]); h && !s.clear && d != "" {
+				return s.ev(end, "DENIED", fmt.Sprintf("DENIED %s %s", u[0], tools), d+"\n"+s.text)
+			}
+			if s.event != "" || s.clear {
 				return s
 			}
-			// F54: read again until the task wakes the unit or bgWake passes; the
-			// Stop is an act, so a reported event no longer stands.
+			// read again until the task's end wakes the unit, with no cap (the
+			// stall clock is the backstop); the Stop is an act, so a reported
+			// event no longer stands.
 			l.cursor, l.phase = r.start, "work"
 			return l
 		}
@@ -384,12 +497,15 @@ func gateMsg(e *env, root string, u []string, g *logRec) string {
 }
 
 // stopLook classifies a turn's end by its last message msg: a plain GREEN is
-// a clear, any other verdict (or GREEN with a blocked_on:, deferred: or
-// unassessed: that says something) VERDICT, no YAML IDLE; hold (a background
-// task that may still wake the unit: F5, F54) keeps all but the clear. A YAML
+// a clear, any other verdict (or GREEN with a blocked_on: or deferred: that
+// says something) VERDICT, no YAML IDLE. A GREEN's unassessed: asks for
+// nothing: it clears, record carrying it into the done line. A background
+// task still running beside the Stop that the unit asked for (stop.bg()),
+// whose end wakes the unit, keeps the IDLE; one Claude Code moved there is
+// named in it. A YAML
 // that cannot be read is never a clear, nor one whose checks: and resolved:
 // cite no id for record's tick (it would end the session and then refuse).
-func stopLook(e *env, root string, u []string, l look, hold bool, msg string) look {
+func stopLook(e *env, root string, u []string, l look, stop logRec, msg string) look {
 	y, v := readinessYAML(msg)
 	yf := filepath.Join("work", "scratch", "yaml-"+u[0]+".md")
 	hd, _ := header(root)
@@ -397,12 +513,14 @@ func stopLook(e *env, root string, u []string, l look, hold bool, msg string) lo
 		os.WriteFile(filepath.Join(root, yf), []byte(y), 0o644) // as the gate saves it, for a Stop it never saw
 	}
 	switch {
-	case y != "" && v == "GREEN" && !yamlHas(y, "blocked_on") && !yamlHas(y, "deferred") && !yamlHas(y, "unassessed") &&
+	case y != "" && v == "GREEN" && !yamlHas(y, "blocked_on") && !yamlHas(y, "deferred") &&
 		len(evidenceIDs(yamlKey(y, "checks")+" "+yamlKey(y, "resolved"), (&exitRun{root: root, unit: u[0]}).commits(hd))) > 0:
 		l.clear = true
 		return l
-	case hold:
+	case y == "" && stop.bg():
 		return l
+	case y == "" && len(stop.moved()) > 0:
+		return l.ev(l.cursor, "IDLE", fmt.Sprintf("IDLE %s ended its turn on %s, a command Claude Code moved to the background", u[0], strings.Join(stop.moved(), ", ")), tail(msg, 20))
 	case y == "":
 		return l.ev(l.cursor, "IDLE", "IDLE "+u[0], tail(msg, 20))
 	}
@@ -426,7 +544,7 @@ func herdrLook(e *env, root string, u []string, l look) look {
 		return l.ev(l.cursor, "DIALOG", fmt.Sprintf("DIALOG %s herdr", u[0]), "")
 	case st == "idle" || st == "done":
 		if msg := transcriptLast(e, u[3]); msg != "" {
-			if s := stopLook(e, root, u, l, false, msg); s.event != "" || s.clear {
+			if s := stopLook(e, root, u, l, logRec{}, msg); s.event != "" || s.clear {
 				return s
 			}
 		}
@@ -474,12 +592,12 @@ func gotAgent(raw string) agent {
 }
 
 // agentGet is `herdr agent get <name>`, the one lookup of a session by name
-// (F41). herdr clears every name on a restart and the terminal title keeps
+//. herdr clears every name on a restart and the terminal title keeps
 // it, so a name under this project's prefix that herdr does not find, which
 // is the title of exactly one live nameless agent, is renamed onto that agent
 // (`OK rename <pane> <name>`) and read again. Two such agents are one session
 // running twice: refused as agent_duplicate with both panes, never renamed.
-// F58: herdr names are global, so an agent whose cwd lies outside this
+// herdr names are global, so an agent whose cwd lies outside this
 // project (ours) is agent_foreign, with its cwd, and only ours are renamed.
 func agentGet(e *env, name string) (string, error) {
 	root := projectRoot(e, false)
@@ -489,6 +607,9 @@ func agentGet(e *env, name string) (string, error) {
 	}
 	if !strings.Contains(raw, "agent_not_found") {
 		return raw, err
+	}
+	if h := headlessAgent(e, root, name); h != "" {
+		return h, nil
 	}
 	pfx, _ := readObj(filepath.Join(root, projectJSON))["prefix"].(string)
 	if pfx == "" || !strings.HasPrefix(name, pfx+"-") {
@@ -518,6 +639,91 @@ func agentGet(e *env, name string) (string, error) {
 		return owned(root, name, raw)
 	}
 	return fmt.Sprintf(`{"error":{"code":"agent_duplicate","message":"%s is the title of nameless agents on panes %s: one session runs twice; close the extra pane"}}`, name, strings.Join(panes, " and ")), err
+}
+
+// headlessAgent is an `agent get` answer for the headless unit named name
+//, of which herdr has no agent: its pane's workspace and cwd, and its
+// state read from its taco log, never herdr's agent_status (unknown while
+// claude -p runs): idle once its process has ended, else working. "" when
+// name is no headless unit's, or its pane is gone.
+func headlessAgent(e *env, root, name string) string {
+	for _, u := range unitLines(root) {
+		if u[1] != name || u[2] == "-" || !exists(streamOf(root, u[0])) {
+			continue
+		}
+		raw, err := herdr(e, "pane", "get", u[2])
+		var p struct {
+			Result struct{ Pane agent } `json:"result"`
+		}
+		if err != nil || json.Unmarshal([]byte(raw), &p) != nil || p.Result.Pane.Pane == "" {
+			return ""
+		}
+		a := p.Result.Pane
+		a.Name, a.Status = name, "working"
+		if processEnded(readLog(logPath(e, u[4], u[3]))) {
+			a.Status = "idle"
+		}
+		b, _ := json.Marshal(map[string]any{"result": map[string]any{"agent": a}})
+		return string(b)
+	}
+	return ""
+}
+
+// processEnded reports a log whose last main-session event is a SessionEnd:
+// a headless unit's process has exited, so a send-back can run in its pane.
+func processEnded(recs []logRec) bool {
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].Kind == "event" && recs[i].Aid == "" {
+			return recs[i].is("SessionEnd")
+		}
+	}
+	return false
+}
+
+// denials is what the client denied a headless unit in its last run (recs
+// from its last SessionStart): each logged PermissionRequest that permit did
+// not allow and that a result line of the unit's stream names in its
+// permission_denials, "<tool> <what it asked>" a line, and the tools named.
+// A guard hook's deny is listed there too, with no request logged: the unit
+// corrects it itself, so it is none of these.
+func denials(root, unit string, recs []logRec) (lines, tools string) {
+	type denial struct {
+		Tool string         `json:"tool_name"`
+		In   map[string]any `json:"tool_input"`
+	}
+	var ds []denial
+	b, _ := os.ReadFile(streamOf(root, unit))
+	for _, ln := range bytes.Split(b, []byte("\n")) {
+		var r struct {
+			Type    string
+			Denials []denial `json:"permission_denials"`
+		}
+		if json.Unmarshal(ln, &r) == nil && r.Type == "result" {
+			ds = append(ds, r.Denials...)
+		}
+	}
+	from := 0
+	for i, r := range recs {
+		if r.is("SessionStart") {
+			from = i
+		}
+	}
+	var out, ts []string
+	for i := from; i < len(recs); i++ {
+		r := recs[i]
+		if !r.is("PermissionRequest") || allowed(recs, i) || !slices.ContainsFunc(ds, func(d denial) bool {
+			return d.Tool == r.Tool && (&hookInput{payload: map[string]any{"tool_input": d.In}}).asked() == r.Text
+		}) {
+			continue
+		}
+		if l := r.Tool + " " + r.Text; !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+		if !slices.Contains(ts, r.Tool) {
+			ts = append(ts, r.Tool)
+		}
+	}
+	return strings.Join(out, "\n"), strings.Join(ts, ",")
 }
 
 // owned is an `agent get` answer as agentGet gives it: agent_foreign when
@@ -656,35 +862,21 @@ func usageResetAt(msg string, at time.Time) (time.Time, bool) {
 	return r, true
 }
 
-// unitDir is the checkout a line's <repo> names: this one, a child, or a
-// worktree of either.
-func unitDir(root, repo string) string {
-	cands := []string{root}
-	for _, p := range children(readObj(filepath.Join(root, projectJSON)), root) {
-		cands = append(cands, p)
+// dialogPlan is the plan file ExitPlanMode's request r names, "-" when its
+// record names none; with " stale" when the plan the dialog carries is not
+// the file's text (a plan Write sent in one batch with ExitPlanMode: the
+// dialog holds the previous plan).
+func dialogPlan(root string, r logRec) string {
+	if r.Text == "" {
+		return "-"
 	}
-	for _, p := range cands {
-		if filepath.Base(p) == repo {
-			return p
-		}
-		if strings.HasPrefix(repo, filepath.Base(p)+"--") {
-			return filepath.Join(filepath.Dir(p), repo)
-		}
-	}
-	return ""
-}
-
-// planFile is the newest plan in the unit's plans dir (B.1's plansDirectory).
-func planFile(root string, u []string) string {
-	c := unitDir(root, u[4])
-	m, _ := filepath.Glob(filepath.Join(c, plansRel, "*.md"))
-	best, bt := "-", time.Time{}
-	for _, f := range m {
-		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(bt) {
-			best, bt = rel(root, f), fi.ModTime()
+	p := rel(root, r.Text)
+	if s, ok := r.F["plan_sum"].(string); ok {
+		if b, err := os.ReadFile(r.Text); err != nil || planSum(string(b)) != s {
+			p += " stale"
 		}
 	}
-	return best
+	return p
 }
 
 // stalled reports C55's clock: three hours since the latest of the unit's
@@ -696,7 +888,8 @@ func stalled(e *env, root string, u []string, now time.Time) bool {
 }
 
 // lastAct is stalled's clock: the latest of unit line u's start, its
-// checkout's last commit and its taco log's last write; zero when the start
+// checkout's last commit and its taco log's last record that is no
+// ConfigChange (ship F10: another process's write); zero when the start
 // cannot be read.
 func lastAct(e *env, root string, u []string) time.Time {
 	t, err := time.Parse("2006-01-02T15:04:05Z", u[5])
@@ -706,10 +899,129 @@ func lastAct(e *env, root string, u []string) time.Time {
 	if c, err := strconv.ParseInt(gitOut(unitDir(root, u[4]), "log", "-1", "--format=%ct"), 10, 64); err == nil && time.Unix(c, 0).After(t) {
 		t = time.Unix(c, 0)
 	}
-	if fi, err := os.Stat(logPath(e, u[4], u[3])); err == nil && fi.ModTime().After(t) {
-		t = fi.ModTime()
+	for _, r := range readLog(logPath(e, u[4], u[3])) {
+		if !r.is("ConfigChange") && r.at.After(t) {
+			t = r.at
+		}
 	}
 	return t
+}
+
+// longUnit is project.json's long_unit, {"ctx": <tokens>, "hours": <h>}:
+// LONG's lines, absent is 200000 and 3; 0, or a line absent from the
+// object, turns that line off.
+func longUnit(root string) (ctx int64, hours float64) {
+	v, ok := readObj(filepath.Join(root, projectJSON))["long_unit"]
+	if !ok {
+		return 200000, 3
+	}
+	m, _ := v.(map[string]any)
+	c, _ := m["ctx"].(float64)
+	h, _ := m["hours"].(float64)
+	return int64(c), h
+}
+
+// newUnitDefault is project.json's new_unit_default (absent true): the act
+// text of LONG, VERDICT and IDLE says new work is a new unit.
+func newUnitDefault(root string) bool {
+	v, ok := readObj(filepath.Join(root, projectJSON))["new_unit_default"].(bool)
+	return v || !ok
+}
+
+// unitCtx is unit line u's context: its log's last main tokens record's
+// ctx, or, when the session has acted since that record (a long single turn
+// logs none until its Stop), its transcript's last usage.
+func unitCtx(e *env, u []string) int64 {
+	var ctx int64
+	stale := false
+	for _, r := range readLog(logPath(e, u[4], u[3])) {
+		if c, ok := r.F["ctx"].(float64); r.Kind == "tokens" && r.F["file"] == "main" && ok {
+			ctx, stale = int64(c), false
+		} else if r.acts() && !r.is("Stop") && !r.is("SessionEnd") && !r.is("StopFailure") {
+			stale = true
+		}
+	}
+	if !stale {
+		return ctx
+	}
+	conf := e.getenv("CLAUDE_CONFIG_DIR")
+	if conf == "" {
+		conf = filepath.Join(e.getenv("HOME"), ".claude")
+	}
+	if !sessionID.MatchString(u[3]) {
+		return ctx
+	}
+	m, _ := filepath.Glob(filepath.Join(conf, "projects", "*", u[3]+".jsonl"))
+	for _, f := range m {
+		b, _ := os.ReadFile(f)
+		for _, l := range bytes.Split(b, []byte("\n")) {
+			var r struct {
+				Type    string
+				Message struct {
+					Usage struct {
+						In int64 `json:"input_tokens"`
+						CC int64 `json:"cache_creation_input_tokens"`
+						CR int64 `json:"cache_read_input_tokens"`
+					}
+				}
+			}
+			if json.Unmarshal(l, &r) == nil && r.Type == "assistant" {
+				ctx = r.Message.Usage.In + r.Message.Usage.CC + r.Message.Usage.CR
+			}
+		}
+	}
+	return ctx
+}
+
+// longMark is the file naming the LONG lines unit has crossed, "<sid> <line>…".
+func longMark(root, unit string) string {
+	return filepath.Join(root, "work", "scratch", "event-"+unit+"-long.md")
+}
+
+// longLook is l with LONG once per crossing of long_unit's lines: its
+// context past ctx, its age since the line's start past hours. A warning,
+// never a stop: the line's phase stays work.
+func longLook(e *env, root string, u []string, l look, now time.Time) look {
+	cl, hl := longUnit(root)
+	if cl <= 0 && hl <= 0 {
+		return l
+	}
+	b, _ := os.ReadFile(longMark(root, u[0]))
+	f := strings.Fields(string(b))
+	if len(f) == 0 || f[0] != u[3] {
+		f = []string{u[3]}
+	}
+	var age time.Duration
+	if t, err := time.Parse("2006-01-02T15:04:05Z", u[5]); err == nil {
+		age = ago(now, t)
+	}
+	ctx := int64(0)
+	if cl > 0 {
+		ctx = unitCtx(e, u)
+	}
+	crossed := false
+	for _, c := range []struct {
+		name string
+		over bool
+	}{{"ctx", cl > 0 && ctx >= cl}, {"age", hl > 0 && age >= time.Duration(hl*float64(time.Hour))}} {
+		if c.over && !slices.Contains(f[1:], c.name) {
+			f, crossed = append(f, c.name), true
+		}
+	}
+	if !crossed {
+		return l
+	}
+	os.WriteFile(longMark(root, u[0]), []byte(strings.Join(f, " ")+"\n"), 0o644)
+	l.event = fmt.Sprintf("LONG %s ctx=%d age=%s", u[0], ctx, age.Round(time.Minute))
+	return l
+}
+
+// newUnitAct is the new-unit default's clause of an act text, "" off.
+func newUnitAct(root string) string {
+	if !newUnitDefault(root) {
+		return ""
+	}
+	return "; new work beyond the unit's step is a new unit in the doc, unless you judge otherwise and say why in a step-log line"
 }
 
 // noProgress is the hours of project.json's no_progress_hours (absent 3, 0
@@ -742,21 +1054,27 @@ func noProgress(e *env, root string, now time.Time) (int, bool) {
 	return h, !last.IsZero() && ago(now, last) >= time.Duration(h)*time.Hour
 }
 
-// withAct is unit line u's event line ev ending with its act (F59): the
+// withAct is unit line u's event line ev ending with its act: the
 // command where the act is mechanical, else the reference and the unit's
 // herdr name; text says a YAML or screen follows the line.
 func withAct(root, doc string, u []string, ev string, text bool) string {
 	n, cwd := u[1], ""
-	repo, member := strings.CutSuffix(u[4], "--"+slugOf(u[0])) // F85: a group member runs in <repo>--<slug>
+	repo, member := strings.CutSuffix(u[4], "--"+slugOf(u[0])) // a group member runs in <repo>--<slug>
 	if d := unitDir(root, repo); d != "" && d != root {
 		cwd = " --cwd " + d // a child-only unit starts in its child's checkout
 	}
 	if member {
 		cwd += " --worktree"
 	}
+	send := "" // a headless unit's answer is its send-back
+	if exists(streamOf(root, u[0])) {
+		send = " (" + sendTo(root, u, "<your answer>") + ")"
+	}
 	switch strings.Fields(ev)[0] {
 	case "EXIT":
-		return ev + ": herdr agent prompt " + n + ` "<the FAIL lines below>", then taco wait`
+		return ev + ": " + sendTo(root, u, "<the FAIL lines below>") + ", then taco wait"
+	case "DENIED":
+		return fmt.Sprintf("%s: headless, the client denied what the lines below name, with no dialog: judge it as units.md §1's No row, then answer %s with the alternative%s, then taco wait", ev, n, send)
 	case "GONE":
 		ev += ": taco spawn " + u[0] + " --resume " + u[3] + cwd + ", then taco wait"
 		if text {
@@ -771,16 +1089,55 @@ func withAct(root, doc string, u []string, ev string, text bool) string {
 		return fmt.Sprintf("%s: taco end %s %s, then %s, then taco wait", ev, n, u[2], up)
 	case "RESUMED":
 		return ev + ": nothing to do; taco wait"
+	case "FINDINGS":
+		return fmt.Sprintf("%s: route each by ends.md §2 into §4.3; taco findings %s; then taco wait", ev, u[0])
+	case "HELD":
+		return ev + ": its account's limit holds it to the reset, and spawns go on: to resume it on the active account, taco spawn " + u[0] + " --resume " + u[3] + cwd + " (it ends the held session first), then taco wait"
 	case "VERDICT":
-		return fmt.Sprintf(`%s: judge it by units.md §3 (the unit is %s); accepted: taco exit %s --end, then taco record %s --log "<the call>"; else answer %s, then taco wait`, ev, n, u[0], u[0], n)
+		return fmt.Sprintf(`%s: judge it by units.md §3 (the unit is %s); accepted: taco exit %s --end --record --log "<the call>"; else answer %s%s%s, then taco wait`, ev, n, u[0], n, send, newUnitAct(root))
 	case "IDLE":
-		return fmt.Sprintf("%s: answer %s by units.md §3, then taco wait", ev, n)
+		return fmt.Sprintf("%s: answer %s by units.md §3%s%s, then taco wait", ev, n, send, newUnitAct(root))
+	case "LONG":
+		hand := sendTo(root, u, "commit, and write where you stand")
+		if send != "" { // a headless run takes no prompt mid-run: the send-back waits for its end
+			hand = "once taco wait tells this run's end, " + hand + ", and once that run's end is told"
+		}
+		return fmt.Sprintf(`%s: a warning, never a stop: your call by units.md §4, with the plan open, since a long unit was most often planned too large or grew: hand the rest to a fresh session (%s, then taco end %s %s, then taco spawn %s%s), split the remaining work into new units in the doc, or let it run; the call is a step-log line%s; then taco wait`, ev, hand, n, u[2], u[0], cwd, newUnitAct(root))
 	case "PLAN":
+		if strings.Contains(ev, " stale ") {
+			return fmt.Sprintf("%s: the dialog carries an older plan than its file: redirect %s to send ExitPlanMode again, alone, after the plan Write's result (units.md §2); then taco wait", ev, n)
+		}
 		return fmt.Sprintf("%s: review it by units.md §2, then approve or redirect %s; then taco wait", ev, n)
 	case "DIALOG":
-		return fmt.Sprintf("%s: herdr agent read %s --source visible --lines 60, answer it by units.md §1, then taco wait", ev, n)
+		read := fmt.Sprintf("herdr agent read %s --source visible --lines 60", n)
+		key := dialogKeys(n)
+		switch {
+		case text:
+			return fmt.Sprintf("%s: it asks for what the line below names (%s shows the dialog); %s", ev, read, key)
+		case strings.HasSuffix(ev, " herdr"):
+			return fmt.Sprintf("%s: read from the screen alone (herdr reads the pane blocked; no request is logged): %s; %s", ev, read, key)
+		}
+		return fmt.Sprintf("%s: %s; %s", ev, read, key)
 	}
 	return ev
+}
+
+// sendTo is the act that prompts unit line u with what: herdr agent prompt,
+// or for a headless unit its send-back, claude -p --resume in its own
+// pane, which the wait tells only once the unit's process has ended
+// (a LONG unit's, once its turn's end is told).
+func sendTo(root string, u []string, what string) string {
+	if !exists(streamOf(root, u[0])) {
+		return "herdr agent prompt " + u[1] + ` "` + what + `"`
+	}
+	sh, p := sendBack(streamOf(root, u[0]))
+	return fmt.Sprintf(`write %s to %s, then herdr pane run %s "sh %s"`, what, rel(root, p), u[2], shellLine([]string{sh}))
+}
+
+// dialogKeys is a DIALOG's act on agent n: the row is judged by units.md §1,
+// the keys that press it are fixed there.
+func dialogKeys(n string) string {
+	return fmt.Sprintf(`which row by units.md §1; Yes: herdr agent send-keys %s <its digit>; No: its digit, then herdr agent prompt %s "<the alternative>"; then taco wait`, n, n)
 }
 
 // tierUp is the tier one above unit's Tier:, "" at the top or when unread.
@@ -792,13 +1149,15 @@ func tierUp(root, doc, unit string) string {
 	return ""
 }
 
-// rowAct is a CLOSEOUT, HUMAN or GROUP row ending with its act (F59). live
+// rowAct is a CLOSEOUT, ACT, HUMAN, GROUP or HOLD row ending with its act (F59). live
 // (liveHere): a developer row keeps the wait, which watches what stands.
 func rowAct(n string, live bool) string {
 	w := strings.Fields(n)
 	switch w[0] {
 	case "CLOSEOUT":
 		return n + ": the executive's row, by ends.md §3, §4"
+	case "ACT":
+		return n + ": the executive's act, mid-run: do it by its block, then taco record " + w[1] + ", then taco wait"
 	case "HUMAN":
 		if live {
 			return n + ": assemble its evidence and tell the developer once, in one line, what it needs; then taco wait"
@@ -812,24 +1171,206 @@ func rowAct(n string, live bool) string {
 	return n
 }
 
-// loopAct is a loop event ending with its act (F59).
+// loopAct is a loop event ending with its act.
 func loopAct(ev string) string {
 	w := strings.Fields(ev)
 	switch w[0] {
 	case "ASK":
-		return ev + ": route it by loops.md §6, then taco wait"
-	case "READY":
-		return ev + ": start its merge unit by loops.md §6 (a conflicted verdict is a send-back, §7), then taco wait"
+		return ev + ": route it by your doc's triage (loops.md §6); a child fix is a C-" + w[1] + "-" + w[2] + " unit on main, then the sync S-" + w[1] + "-" + w[2] + ", then herdr agent prompt <the loop's executive> \"<the child sha>\"; then taco wait"
 	case "GONE":
 		return ev + ": restart " + w[2] + " by loops.md §8 (taco spawn restart), then taco wait"
 	case "BLOCKED":
 		return ev + ": record a finding and an OPEN: for the developer by loops.md §6, pressing nothing in " + w[2] + "; then taco wait"
-	case "ALLWAIT": // C.1: never a stop; each loop is answered in its own pane
+	case "ALLWAIT": // never a stop; each loop is answered in its own pane
 		return ev + ": tell the developer once, in one line, what each loop waits for (each is answered in its own pane), then taco wait: it reports the loop that moves"
-	case "MERGED":
-		return ev + ": taco teardown " + w[1] + ", then taco wait"
 	}
-	return ev
+	return ev // READY and MERGED: mergeUnitAct and teardownAct
+}
+
+// mergeInTitle is a block merging origin/main in (loops.md §3), by its title.
+var mergeInTitle = regexp.MustCompile("(?i)^\\S+ merge `?origin/main`?(\\s|$)")
+
+// nothingToMerge: a merge-in unit whose checkout and each child
+// checkout are on a pushed branch, level with it, that already holds
+// origin/main is not spawned: the wait records it with origin/main's and
+// the head's shas, printing record's OK line. False, nothing done, else.
+func nothingToMerge(e, re *env, root, doc, unit string) bool {
+	d, err := readPlan(abs(root, doc))
+	if err != nil {
+		return false
+	}
+	b := d.find(unit)
+	if b == nil || !mergeInTitle.MatchString(b.heading) {
+		return false
+	}
+	repos := []string{root}
+	for _, c := range children(readObj(filepath.Join(root, projectJSON)), root) {
+		if isDir(c) {
+			repos = append(repos, c)
+		}
+	}
+	for _, r := range repos {
+		git(r, "fetch", "-q", "origin")
+		br := gitOut(r, "symbolic-ref", "-q", "--short", "HEAD")
+		if br == "" || gitOut(r, "rev-parse", "HEAD") != gitOut(r, "rev-parse", "-q", "--verify", "origin/"+br) {
+			return false
+		}
+		if _, err := git(r, "merge-base", "--is-ancestor", "origin/main", "HEAD"); err != nil {
+			return false
+		}
+	}
+	at := gitOut(root, "rev-parse", "--short", "origin/main")
+	var buf bytes.Buffer
+	se := *re
+	se.stdout, se.stderr = &buf, &buf
+	code := cmdRecord(&se, []string{unit, "--evidence", at + " " + gitOut(root, "rev-parse", "--short", "HEAD"), "--log", "nothing to merge: origin/main " + at + " is already in each pushed branch, so no session ran (V126)"})
+	for _, ln := range lines(buf.String()) {
+		if strings.HasPrefix(ln, "OK ") {
+			fmt.Fprintln(e.stdout, ln)
+		}
+	}
+	// A record refused beside a unit live here stays pending, and the wait
+	// lands it later; any other refusal spawns the unit as before.
+	return code == exitOK || exists(filepath.Join(root, "work", "scratch", "record-"+unit+".args"))
+}
+
+// mergeUnitAct is READY's act: on main, with no unit live, no hold and no
+// review due, and every verdict clean (or a pull request already merged),
+// the wait adds the M-<run> block after the doc's last unit block with its
+// step-log line, commits the doc by name, pushes and spawns the unit,
+// printing OK lines, and returns "". Any other state is the event, naming
+// it; a failed step's FAIL line comes first.
+func mergeUnitAct(e, re *env, root, doc, ev string, quiet, held, drain bool) string {
+	w := strings.Fields(ev)
+	run, m := w[1], "M-"+w[1]
+	at := slices.Index(w, "merge-tree")
+	for _, v := range w[at+1:] {
+		if _, x, _ := strings.Cut(v, "="); x != "clean" && x != "merged" {
+			return ev + ": a conflicted verdict: send it back by loops.md §7, then taco wait"
+		}
+	}
+	act := ": start its merge unit " + m + " by loops.md §6, then taco wait"
+	failed := func(step, why string) string {
+		fmt.Fprintf(e.stdout, "FAIL merge-unit %s: %s\n", step, why)
+		return ev + ": the wait's start of " + m + " failed at " + step + " (the FAIL line above)" + act
+	}
+	switch {
+	case !quiet:
+		return ev + ": a unit is live here; the wait starts " + m + " once none is, then taco wait"
+	case gitOut(root, "rev-parse", "--abbrev-ref", "HEAD") != "main":
+		return ev + ": this checkout is not on main" + act
+	case held:
+		return ev + ": spawns are held (a usage limit or a merge hold)" + act
+	case drain:
+		return ev + ": a review is due" + act
+	case gitOut(root, "status", "--porcelain") != "":
+		return ev + ": the checkout is not clean" + act
+	case doc == "":
+		return ev + ": the header names no doc" + act
+	}
+	d, err := readPlan(abs(root, doc))
+	if err != nil {
+		return ev + ": no doc at " + doc + act
+	}
+	if d.find(m) != nil {
+		return ev + ": " + m + " is already in " + doc + act
+	}
+	last := -1
+	for _, b := range d.blocks {
+		if b.unit() {
+			last = b.end
+		}
+	}
+	if last < 0 || !d.steplog {
+		return ev + ": " + doc + " has no unit block or no step log to add " + m + " under" + act
+	}
+	prs := strings.Join(w[2:at], ", ")
+	block := []string{"",
+		"#### " + m + " Merge loop " + run + ": " + prs + " (review point)",
+		"Tier: common",
+		"Added by taco wait on " + ev + " (loops.md §6).",
+		"Writes: the files of each pull request and the sync's changed files, in each repo; the build order; work/ledger.md; this doc.",
+		"Context: loops.md §4 and §6; gh pr view <n> --json body,files for each pull request in its repo (its heading 7, After the merge).",
+		"Do: loops.md §6 steps 1-5 for " + prs + ", the child's first; then what each heading 7 names.",
+		"Done: each pull request MERGED; each board green on its merged main; row " + run + " closed with its change-log line; the board green here.",
+		"- [ ] `evidence:`"}
+	raw, _ := os.ReadFile(abs(root, doc))
+	ls := strings.Split(string(raw), "\n")
+	ls = append(ls[:last+1], append(block, ls[last+1:]...)...)
+	ls, _ = addStepLog(ls, fmt.Sprintf("- %s · taco · %s added and spawned by taco wait on READY %s: every merge-tree verdict clean (loops.md §6)", time.Now().UTC().Format("2006-01-02"), m, run))
+	if err := os.WriteFile(abs(root, doc), []byte(strings.Join(ls, "\n")), 0o644); err != nil {
+		return failed("write", err.Error())
+	}
+	if out, err := exec.Command("git", "-C", root, "commit", "-q", "-m", "Step log: "+m+" added on READY "+run+" (taco wait)", "--", doc).CombinedOutput(); err != nil {
+		git(root, "checkout", "--", doc)
+		return failed("commit", strings.Join(strings.Fields(string(out)), " "))
+	}
+	if out, err := exec.Command("git", "-C", root, "push", "-q", "origin", "main").CombinedOutput(); err != nil {
+		return failed("push", strings.Join(strings.Fields(string(out)), " ")+" (left: the doc's commit "+gitOut(root, "rev-parse", "--short", "HEAD")+" on main, unpushed)")
+	}
+	var buf bytes.Buffer
+	se := *re
+	se.stdout, se.stderr = &buf, &buf
+	if spawnUnit(&se, root, e.getenv("HERDR_WORKSPACE_ID"), m, "common", "", false, nil, "", "", "") != exitOK {
+		return failed("spawn", lastNonEmpty(buf.String()))
+	}
+	for _, ln := range lines(buf.String()) {
+		if strings.HasPrefix(ln, "OK ") {
+			fmt.Fprintln(e.stdout, ln)
+		}
+	}
+	fmt.Fprintf(e.stdout, "OK merge-unit %s %s commit=%s\n", run, m, gitOut(root, "rev-parse", "--short", "HEAD"))
+	return ""
+}
+
+// teardownAct is MERGED's act: with no unit live, no merge hold, and
+// main clean and level with origin/main (the sync pushed), the wait runs
+// taco teardown, commits the record line and pushes, printing OK lines, and
+// returns "". Any other state, or a refusal, is the event.
+func teardownAct(e, re *env, root, run string, quiet, held bool) string {
+	ev := "MERGED " + run
+	act := ": the teardown by loops.md §8 (taco teardown " + run + ", then the record line, pushed), then taco wait"
+	if !quiet {
+		return ev + ": a unit is live here; the wait tears it down once none is, then taco wait"
+	}
+	git(root, "fetch", "-q", "origin")
+	switch {
+	case held:
+		return ev + ": a merge hold stands" + act
+	case gitOut(root, "rev-parse", "--abbrev-ref", "HEAD") != "main":
+		return ev + ": this checkout is not on main" + act
+	case gitOut(root, "status", "--porcelain") != "":
+		return ev + ": the checkout is not clean" + act
+	case gitOut(root, "rev-list", "--count", "origin/main..main") != "0":
+		return ev + ": main holds commits origin/main lacks (the sync is not pushed)" + act
+	}
+	var buf bytes.Buffer
+	te := *re
+	te.stdout, te.stderr = &buf, &buf
+	if cmdTeardown(&te, []string{run}) != exitOK {
+		for _, ln := range lines(buf.String()) {
+			if strings.HasPrefix(ln, "FAIL ") || strings.HasPrefix(ln, "taco ") {
+				fmt.Fprintln(e.stdout, ln)
+			}
+		}
+		return ev + ": taco teardown " + run + " refused (the line above): a dirty worktree is the loop executive's to commit or name, a branch it cannot delete is merged again by " + "M-" + run + " or reported (loops.md §8); then taco teardown " + run + ", the record line, pushed, then taco wait"
+	}
+	for _, ln := range lines(buf.String()) {
+		if strings.HasPrefix(ln, "OK ") {
+			fmt.Fprintln(e.stdout, ln)
+		}
+	}
+	subj := "Ledger: loop " + run + " merged and removed"
+	if out, err := exec.Command("git", "-C", root, "commit", "-q", "--allow-empty", "-m", subj).CombinedOutput(); err != nil {
+		fmt.Fprintf(e.stdout, "FAIL teardown-record: %s\n", strings.Join(strings.Fields(string(out)), " "))
+		return ev + ": torn down; its record line failed (the FAIL line above): commit it (" + subj + ") and push, then taco wait"
+	}
+	if out, err := exec.Command("git", "-C", root, "push", "-q", "origin", "main").CombinedOutput(); err != nil {
+		fmt.Fprintf(e.stdout, "FAIL teardown-push: %s\n", strings.Join(strings.Fields(string(out)), " "))
+		return ev + ": torn down; its record line " + gitOut(root, "rev-parse", "--short", "HEAD") + " is not pushed (the FAIL line above): push main, then taco wait"
+	}
+	fmt.Fprintf(e.stdout, "OK record %s commit=%s\n", subj, gitOut(root, "rev-parse", "--short", "HEAD"))
+	return ""
 }
 
 // liveHere reports a unit, loop or merge hold line in the inventory: what a
@@ -872,14 +1413,15 @@ func cmdWait(e *env, args []string) int {
 	if *ask {
 		return askReview(e, root)
 	}
-	// G.5: a refreshed executive's first wait ends the old one's watch.
+	// a refreshed executive's first wait ends the old one's watch.
 	mine := e.getenv("CLAUDE_CODE_SESSION_ID")
-	patience := time.Now()
+	patience, over := time.Now(), ""
 	if hd, _ := header(root); mine != "" && hd["sid"] == mine && hd["takeover"] != "" {
-		setHeader(root, "takeover", "")
+		over = hd["takeover"]
+		setHeader(root, "takeover", "") // the old wait's watch ends, and it lets the lock go
 		patience = patience.Add(lockPatience)
 	}
-	// F83: one driver. Two waits would clear one unit twice, and one's settle
+	// one driver. Two waits would clear one unit twice, and one's settle
 	// would delete the kickoff of a unit the other is starting.
 	lk, pid := holdWaitLock(root)
 	for lk == nil && time.Now().Before(patience) {
@@ -887,6 +1429,9 @@ func cmdWait(e *env, args []string) int {
 		lk, pid = holdWaitLock(root)
 	}
 	if lk == nil {
+		if over != "" { // no lock, no drive: the old wait keeps watching
+			setHeader(root, "takeover", over)
+		}
 		fmt.Fprintf(e.stdout, "FAIL wait: a wait is live as pid %s (work/scratch/wait.lock): one driver at a time; read its events there, or kill %s, then taco wait\n", pid, pid)
 		return exitFail
 	}
@@ -902,7 +1447,7 @@ func cmdWait(e *env, args []string) int {
 	// The old executive's wait, run again before the new one's first: no
 	// claim, since it only watches (watchTakeover).
 	watching := mine != "" && hd["takeover"] == mine
-	if !watching {
+	if !watching && hd["paused"] == "" { // a paused run keeps its executive's sid for the resume
 		if line := claim(e, root, hd); line != "" {
 			fmt.Fprintln(e.stdout, line)
 			if strings.HasPrefix(line, "FAIL ") {
@@ -921,7 +1466,7 @@ func cmdWait(e *env, args []string) int {
 		}
 		setHeader(root, "doc", pos[0])
 		setHeader(root, "base", or(gitOut(root, "rev-parse", "--short", "HEAD")))
-		for _, c := range children(readObj(filepath.Join(root, projectJSON)), root) { // F102: each child's own
+		for _, c := range children(readObj(filepath.Join(root, projectJSON)), root) { // each child's own
 			if h := gitOut(c, "rev-parse", "--short", "HEAD"); h != "" {
 				setHeader(root, baseKey(root, c), h)
 			}
@@ -935,11 +1480,11 @@ func cmdWait(e *env, args []string) int {
 		return badUsage(e, "wait", "wait", "--timeout is a count of seconds")
 	}
 	deadline := time.Now().Add(time.Duration(*timeout) * time.Second)
-	// F48: a killed wait says so, or its caller reads the end as nothing to do.
+	// a killed wait says so, or its caller reads the end as nothing to do.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer signal.Stop(sig)
-	// F92: each stretch of wall time this wait did not run (a suspend) is
+	// each stretch of wall time this wait did not run (a suspend) is
 	// taken off the ages that began before it (ago); the deadline and the
 	// poll are monotonic.
 	mono0, wall0 := time.Now(), wallClock()
@@ -951,7 +1496,8 @@ func cmdWait(e *env, args []string) int {
 	}
 	waitSID = mine
 	defer func() { waitSID = "" }() // before the lock goes
-	var handed time.Time            // when this wait first saw that other session's header
+	pin0, _ := readPin(root) // a move at a pass boundary hands the wait over
+	var handed time.Time     // when this wait first saw that other session's header
 	handedTo := ""
 	for {
 		w := wallClock()
@@ -971,23 +1517,33 @@ func cmdWait(e *env, args []string) int {
 			}
 		} else {
 			handedTo = "" // a hand-off whose start failed is undone; its retry has its own grace
+			allwaitStands = false
 			if code, done := waitOnce(e, root, w); done {
 				return code
 			}
 		}
+		if line, moved := pinMoved(e, root, pin0); moved {
+			fmt.Fprintln(e.stdout, line)
+			return exitOK
+		}
 		if t, held := selfHold(e, root, hd); held && w.Before(t) {
-			// R.2 (F30): no TIMEOUT wakes an executive held by its own limit
+			// no TIMEOUT wakes an executive held by its own limit
+		} else if allwaitStands {
+			// nor a conductor whose loops all wait on the developer, with
+			// no unit live: only the loop that moves wakes it
 		} else if !time.Now().Before(deadline) {
 			if h, ok := noProgress(e, root, w); ok && headerSid(hd) == mine {
-				if liveHere(root) { // C.1: a stop would leave the live unit unwatched
+				if liveHere(root) { // a stop would leave the live unit unwatched
 					fmt.Fprintf(e.stdout, "STALL: no progress in %dh: tell the developer once, with taco status's lines, then taco wait\n", h)
 					return exitFail
 				}
 				fmt.Fprintf(e.stdout, "STALL: no progress in %dh: taco stop needs-human \"no progress in %dh: <taco status's lines>\"\n", h, h)
 				return exitFail
 			}
+			// a normal end, kept only for the prompt cache's price (the
+			// re-arm reads the cache before it expires): exit 0.
 			fmt.Fprintln(e.stdout, "TIMEOUT: nothing needed a session; run taco wait again")
-			return exitFail
+			return exitOK
 		}
 		select {
 		case <-sig:
@@ -998,10 +1554,10 @@ func cmdWait(e *env, args []string) int {
 	}
 }
 
-// claim makes the header the calling executive's own (R.3, F25, F26: the
+// claim makes the header the calling executive's own (the
 // executive SKILL's "Resuming a paused run (a fresh executive too), first
 // rewrite the header" and lifecycle.md §9's "writes the inventory header when
-// none exists", at taco-harness b01f254^). A session (CLAUDE_CODE_SESSION_ID)
+// none exists"). A session (CLAUDE_CODE_SESSION_ID)
 // on a herdr pane (HERDR_PANE_ID) whose sid the header does not hold, one the
 // developer started rather than taco spawn, takes the header's name, sid and
 // progress=, so endHandoff, homeWS and noProgress read the live session; with
@@ -1070,12 +1626,12 @@ func claim(e *env, root string, hd map[string]string) string {
 	if old != "" {
 		setHeader(root, "progress", t)
 		setHeader(root, "takeover", "")
-		if hd["cleared"] != "" { // G.5: a fresh session's count; a phase's or the developer's review stays due
+		if hd["cleared"] != "" { // a fresh session's count; a phase's or the developer's review stays due
 			setHeader(root, "cleared", "0")
 		}
 		if reviewLine(root) == nil {
 			setHeader(root, "reviews", "")
-			if hd["due"] == "count" {
+			if hd["due"] == "count" || hd["due"] == "context" { // the old session's count and context
 				setHeader(root, "due", "")
 			}
 		}
@@ -1101,23 +1657,31 @@ func nextExec(hd map[string]string, n int) int {
 	return n + 1
 }
 
-// wakeSelf is `taco wait --wake` (R.2, F30), which the StopFailure hook
+// wakeSelf is `taco wait --wake`, which the StopFailure hook
 // starts detached when the executive's own turn met the usage limit with no
-// wait live (lifecycle.md §3 at taco-harness b01f254^: "on its wake,
+// wait live (the lifecycle's "on its wake,
 // reconcile and continue, with no developer prompt"). It holds the wait lock
 // to the reset plus five minutes, then frees it and prompts the executive its
 // RESUMED line, which re-arms its own wait. A hold that does not show within
-// gateGrace (the record lands after the hook) is no hold: it exits. V.1: under
+// gateGrace (the record lands after the hook) is no hold: it exits. Under
 // takeover= it is the old executive's, on this pane, which alone watches the
-// new one's start; it exits once the new one's first wait wants the lock.
+// new one's start; it exits once the header's sid is no longer the held
+// session's (the new one's first wait cleared takeover=), and goes on holding
+// when a failed start's restore makes the held session the driver again.
 func wakeSelf(e *env, root string, lk *os.File) int {
-	start, over := time.Now(), ""
+	start, mine := time.Now(), ""
 	for {
 		hd, _ := header(root)
-		if over != "" && hd["takeover"] != over {
+		over := hd["takeover"]
+		if mine == "" {
+			if mine = over; mine == "" {
+				mine = headerSid(hd)
+			}
+		}
+		if over != mine && headerSid(hd) != mine {
 			return exitOK
 		}
-		if over = hd["takeover"]; over != "" {
+		if over != "" && over == mine {
 			hd["sid"], hd["name"] = over, ""
 			agents, _ := agentList(e)
 			for _, a := range agents {
@@ -1133,7 +1697,7 @@ func wakeSelf(e *env, root string, lk *os.File) int {
 		case held && !wallClock().Before(t):
 			lk.Close()
 			line := fmt.Sprintf("RESUMED %s reset=%s: your usage limit has reset: taco wait", hd["name"], t.Add(-5*time.Minute).UTC().Format(time.RFC3339))
-			if out, err := agentGet(e, hd["name"]); err != nil { // F58: only this project's own
+			if out, err := agentGet(e, hd["name"]); err != nil { // only this project's own
 				fmt.Fprintf(e.stdout, "FAIL agent-get %s: %s\n", hd["name"], out)
 				return exitFail
 			}
@@ -1174,6 +1738,30 @@ func ago(now, t time.Time) time.Duration {
 	return a
 }
 
+// execPin replaces this process with the pinned build; a test swaps it.
+var execPin = syscall.Exec
+
+// pinMoved reads the checkout's pin at a pass boundary. Moved off
+// pin0 to a build in the store, the wait execs it with its own arguments, so
+// the background task and the session see no end (the lock, close-on-exec,
+// is let go at the exec and taken again by the new build's first act). A
+// move it cannot hand over ends the wait with an OK line, its exit 0 the
+// stop gate's re-arm. false: no move.
+func pinMoved(e *env, root, pin0 string) (string, bool) {
+	pin, err := readPin(root)
+	if err != nil || pin == pin0 || pin == "" || pin == rev {
+		return "", false
+	}
+	bin := filepath.Join(storeDir(e), pin, "taco")
+	why := "not installed: taco install " + pin + ", then"
+	if validRev(pin) && exists(bin) {
+		fmt.Fprintf(e.stdout, "OK pin %s -> %s: the wait goes on in the pinned build\n", or(pin0), pin)
+		err := execPin(bin, append([]string{bin}, os.Args[1:]...), os.Environ())
+		why = fmt.Sprintf("its exec failed (%v):", err)
+	}
+	return fmt.Sprintf("OK pin %s -> %s: %s run taco wait again", or(pin0), pin, why), true
+}
+
 // holdWaitLock takes work/scratch/wait.lock for this wait and writes its pid
 // there; nil and the holder's pid while another wait holds it (F83).
 func holdWaitLock(root string) (*os.File, string) {
@@ -1210,18 +1798,28 @@ func waitPid(root string) string {
 	return or(strings.TrimSpace(string(b)))
 }
 
-// waitOnce is one pass of the loop (coord-design §4): its own state, each
+// waitOnce is one pass of the loop: its own state, each
 // live unit, the next units. done is true on an event or an error. now is
-// the wall time; every age is ago's, less the suspends after it (F92).
+// the wall time; every age is ago's, less the suspends after it.
 func waitOnce(e *env, root string, now time.Time) (int, bool) {
 	hd, _ := header(root)
 	if superseded(root) {
 		return 0, false
 	}
 	doc := hd["doc"]
-	// R.2 (F30): the executive's own usage limit holds the whole pass, since
+	if hd["paused"] != "" { // nothing spawns, and no paused line is GONE
+		fmt.Fprintf(e.stdout, "PAUSED %s since=%s: this run is paused; the developer resumes it by taco spawn resume executive from another pane\n", hd["name"], hd["paused"])
+		return exitOK, true
+	}
+	// the executive's own usage limit holds the whole pass, since
 	// any event would wake it into the limit; at the reset it is woken.
 	if t, ok := selfHold(e, root, hd); ok {
+		if active, moved := accountMoved(e, ownAccount(e)); moved && wallClock().Before(t) {
+			// Its account's limit holds it while another has room: said once, as
+			// this wait ends; only a resume on the active account moves it.
+			fmt.Fprintf(e.stdout, "HELD %s account=%s reset=%s active=%s: your account's limit holds this session to its reset; the developer moves the run onto the active account by taco spawn move executive from another pane (sid=%s), or it waits for the reset\n", hd["name"], ownAccount(e), t.Add(-5*time.Minute).UTC().Format(time.RFC3339), active, hd["sid"])
+			return exitOK, true
+		}
 		if wallClock().Before(t) {
 			return 0, false
 		}
@@ -1235,24 +1833,39 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 		return exitOK, true
 	}
 	sweepStrays(re, root, hd, now)
-	if u := reviewLine(root); u != nil { // G.5: a row or a loop event is the new executive's
+	if u := reviewLine(root); u != nil { // a row or a loop event is the new executive's
 		return watchReview(e, root, u, now)
 	}
 	if superseded(root) { // handed over since the header was read
 		return 0, false
 	}
-	// One rule (F28, F37, F44, F46): a pass that fires nothing prints again the
-	// first standing event whose state still holds, with its saved text.
-	// R.5 (F34): a conductor's merge hold stops spawns and loop starts as a
-	// usage limit does; units still clear and record.
+	// One rule: an event printed to this executive is not printed
+	// again until its state changes, and none ends the pass before later
+	// units' and loops' events are read.
+	if retell(e, root, hd["name"]) {
+		return exitOK, true
+	}
+	// A conductor's merge hold stops
+	// spawns and loop starts as a usage limit does; units still clear and record.
 	merge := mergeHeld(e, root, now)
-	held, again, againF, row := merge, "", "", ""
+	held := merge
 	for _, u := range unitLines(root) {
 		if t, err := time.Parse("2006-01-02T15:04:05Z", u[5]); u[2] == "-" && err == nil && ago(now, t) < 5*time.Minute {
-			continue // F83: a spawn writes its line before its session starts
+			continue // a spawn writes its line before its session starts
+		}
+		if u[6] == "paused" { // ended by the pause, resumed by its sid: no GONE, no spawn beside it
+			held = true
+			continue
+		}
+		// A resume or a herdr restart may move the session: the pane is the live
+		// agent's, as the review line's is, before the clear ends by it.
+		if raw, err := agentGet(e, u[1]); err == nil && gotAgent(raw).Pane != "" && gotAgent(raw).Pane != u[2] {
+			u[2] = gotAgent(raw).Pane
+			setUnitLine(root, u[0], strings.Join(u, " "))
 		}
 		l := readUnit(e, root, u, now)
 		if l.clear {
+			fs := yamlItems(savedYAML(root, u[0]), "findings") // read before record removes the YAML
 			var buf bytes.Buffer
 			code := cmdExit(&env{e.stdin, &buf, &buf, root, e.getenv}, []string{u[0], "--end", "--record"})
 			var fails []string
@@ -1263,12 +1876,16 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 					fails = append(fails, ln) // a check's FAIL, or a refusal's usage line
 				}
 			}
+			if code == exitOK && len(fs) > 0 {
+				fmt.Fprintln(e.stdout, withAct(root, doc, u, fmt.Sprintf("FINDINGS %s %d", u[0], len(fs)), true)+"\n- "+strings.Join(fs, "\n- "))
+				return exitOK, true
+			}
 			if code == exitOK {
 				continue
 			}
 			if strings.Contains(buf.String(), "OK exit "+u[0]+" ") {
 				if liveInCwd(e, root, filepath.Base(root)) != "" {
-					continue // F31: record refuses beside a unit live here; retryRecords lands it later
+					continue // record refuses beside a unit live here; retryRecords lands it later
 				}
 				fmt.Fprintf(e.stdout, "ERROR record %s: %s\n", u[0], strings.Join(fails, "; "))
 				return exitFail, true
@@ -1299,11 +1916,6 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 			}
 			return exitOK, true
 		}
-		// F46: a unit whose phase still holds its reported event (no acting
-		// record past the cursor: F45) and whose state still holds comes again.
-		if b, err := os.ReadFile(ef); err == nil && again == "" && standing(e, u, l.phase) && !bgQuiet(e, u, l.phase, ef, now) {
-			again, againF = string(b), ef
-		}
 	}
 	pending, code, stop := retryRecords(e, root, doc)
 	if stop {
@@ -1314,11 +1926,19 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 		fmt.Fprintln(e.stdout, "ERROR next: "+msg)
 		return exitFail, true
 	}
-	// F21: a key whose row next no longer names (sent back, unticked) goes,
+	// A unit held on a run's merge reads origin/main: fetched once a minute.
+	if slices.ContainsFunc(nx, func(n string) bool { return strings.Contains(n, ": run ") && strings.HasSuffix(n, " is not merged") }) && time.Since(fetchedAt) > time.Minute {
+		git(root, "fetch", "-q", "origin")
+		fetchedAt = time.Now()
+	}
+	// a key whose row next no longer names (sent back, unticked) goes,
 	// so the row's event comes again when it is ready again.
 	var seen []string
 	for _, k := range strings.Split(hd["seen"], ",") {
-		if slices.ContainsFunc(nx, func(n string) bool { return rowKey(n) == k }) {
+		u, _, _ := strings.Cut(strings.TrimPrefix(k, "REFUSED:"), "@") // a refused spawn's, kept while its row is NEXT
+		if slices.ContainsFunc(nx, func(n string) bool {
+			return rowKey(n) == k || strings.HasPrefix(k, "REFUSED:") && strings.HasPrefix(n, "NEXT "+u+" ")
+		}) {
 			seen = append(seen, k)
 		}
 	}
@@ -1326,13 +1946,14 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 		setHeader(root, "seen", s)
 		hd["seen"] = s
 	}
-	// G.5: a review is due: no unit or loop starts until it is done, and the
+	// a review is due: no unit or loop starts until it is done, and the
 	// rows are the new executive's. It starts at zero unit lines.
 	// The header is read again: a record of this pass may have marked it due.
 	if superseded(root) {
 		return 0, false
 	}
 	hd, _ = header(root)
+	contextDue(e, root, hd) // the executive's ctx read
 	drain := reviewDue(root, doc, hd, pending) != ""
 	if drain && !held && len(pending) == 0 && len(unitLines(root)) == 0 {
 		return startReview(e, re, root, hd)
@@ -1343,12 +1964,15 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 		switch w[0] {
 		case "NEXT":
 			if held || drain || slices.Contains(pending, w[1]) {
-				continue // F49: a usage limit holds spawns alone; F32: exited, its record not landed
+				continue // a usage limit holds spawns alone; exited, its record not landed
 			}
 			tier, _ := strings.CutPrefix(w[2], "tier=")
-			cwd := "" // F31: a child-only unit starts in the child's checkout
+			cwd := "" // a child-only unit starts in the child's checkout
 			if len(w) > 3 {
 				cwd, _ = strings.CutPrefix(w[3], "cwd=")
+			}
+			if nothingToMerge(e, re, root, doc, w[1]) {
+				continue
 			}
 			var buf bytes.Buffer
 			se := *re
@@ -1360,19 +1984,40 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 				}
 			}
 			if code != exitOK && strings.Contains(buf.String(), errHeld) {
-				continue // R.5: a merge hold taken since this pass read none
+				continue // a merge hold taken since this pass read none
+			}
+			// A block spawn refuses is told once per its content and the
+			// refusal; spawned once it reads whole.
+			if code != exitOK && strings.Contains(buf.String(), "FAIL block pane=-") {
+				d, _ := readPlan(abs(root, doc))
+				text := buf.String()
+				if b := d.findOr(w[1]); b != nil {
+					text += strings.Join(b.lines, "\n")
+				}
+				key := fmt.Sprintf("REFUSED:%s@%x", w[1], sha256.Sum256([]byte(text)))[:len("REFUSED:"+w[1]+"@")+12]
+				if slices.Contains(seen, key) {
+					continue
+				}
+				keep := slices.DeleteFunc(slices.Clone(seen), func(k string) bool { return strings.HasPrefix(k, "REFUSED:"+w[1]+"@") })
+				setHeader(root, "seen", strings.Join(append(keep, key), ","))
+				for _, ln := range lines(buf.String()) {
+					if strings.HasPrefix(ln, "FAIL ") && !strings.HasPrefix(ln, "FAIL block ") {
+						fmt.Fprintln(e.stdout, ln)
+					}
+				}
+				fmt.Fprintf(e.stdout, "REFUSED %s: its block in %s does not read whole: write each FAIL line above into the doc, then taco wait; the wait spawns it once it reads whole\n", w[1], doc)
+				return exitOK, true
 			}
 			if code != exitOK {
 				fmt.Fprintf(e.stdout, "ERROR spawn %s: %s\n", w[1], lastNonEmpty(buf.String()))
 				return exitFail, true
 			}
-		case "CLOSEOUT", "HUMAN", "GROUP", "HOLD":
+		case "CLOSEOUT", "ACT", "HUMAN", "GROUP", "HOLD":
 			if drain {
 				continue
 			}
 			key := rowKey(n)
 			if slices.Contains(seen, key) {
-				row = rowAct(n, false) + "\n" // printed again only with nothing live
 				continue
 			}
 			setHeader(root, "seen", strings.Trim(hd["seen"]+","+key, ","))
@@ -1384,44 +2029,52 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 	}
 	// Each loop (step 4): its events once by <seen>, then, with no unit of
 	// this checkout live, a startable row started (lifecycle §9.1 step 2).
+	// A startable row starts before any ALLWAIT: none while taco next
+	// --run names a START this wait can start; the new loop is read next pass.
 	quiet := len(unitLines(root)) == 0
 	if superseded(root) {
 		return 0, false
 	}
-	ev, code, loopAgain := loopEvent(e, root, quiet)
-	if ev != "" {
-		fmt.Fprintln(e.stdout, loopAct(ev))
-		return code, true
-	}
-	if quiet && !merge && !drain && !startNextLoop(e, root, hd["name"]) {
-		return exitFail, true
-	}
-	if again == "" && quiet && loopAgain != "" {
-		again = loopAct(loopAgain) + "\n" // F44: with no unit of this checkout live
-	}
-	// F28: with no unit live, no loop line and no loop started, nothing wait
-	// watches can change, so the seen row comes again, not the TIMEOUT. C.1:
-	// a merge hold's release is such a change.
-	if again == "" && !liveHere(root) {
-		again = row
-	}
-	if again != "" {
-		fmt.Fprint(e.stdout, again)
-		if againF != "" { // its last print, bgQuiet's clock
-			t := time.Now()
-			os.Chtimes(againF, t, t)
+	if quiet && !merge && !drain {
+		n := len(loopLines(root))
+		if !startNextLoop(e, root, hd["name"]) {
+			return exitFail, true
 		}
-		return exitOK, true
+		if len(loopLines(root)) > n {
+			return 0, false
+		}
+	}
+	if ev, code := loopEvent(e, root, quiet); ev != "" {
+		// the clean merge chain is the wait's; any other state is the
+		// executive's event, naming why the wait did not act.
+		line := loopAct(ev)
+		switch w := strings.Fields(ev); w[0] {
+		case "READY":
+			line = mergeUnitAct(e, re, root, doc, ev, quiet, held, drain)
+		case "MERGED":
+			line = teardownAct(e, re, root, w[1], quiet, merge)
+		}
+		if line == "" {
+			return 0, false
+		}
+		fmt.Fprintln(e.stdout, line)
+		return code, true
 	}
 	if done && len(unitLines(root)) == 0 && len(loopLines(root)) == 0 {
 		fmt.Fprintln(e.stdout, "WAIT -: every row is ticked: stop; nothing left to drive")
-		return exitUsage, true
+		return exitOK, true // a normal end
 	}
-	// F63: with nothing live, no loop and no pending record, rows that all
+	// with nothing live, no loop and no pending record, rows that all
 	// WAIT on each other never start: say so now, not at the TIMEOUT.
+	// A row held on an ask or a run's merge waits on what the wait hears; one
+	// held on findings routed to no unit waits on the executive alone.
 	if !done && !merge && len(pending) == 0 && len(unitLines(root)) == 0 && len(loopLines(root)) == 0 &&
-		!slices.ContainsFunc(nx, func(n string) bool { return !strings.HasPrefix(n, "WAIT ") }) {
-		fmt.Fprintf(e.stdout, "STALL: no row can start: %s: taco stop needs-human \"no row can start: <these WAIT lines>\"\n", strings.Join(nx, "; "))
+		!slices.ContainsFunc(nx, func(n string) bool { return !strings.HasPrefix(n, "WAIT ") || outsideWait.MatchString(n) }) {
+		act := "taco stop needs-human \"no row can start: <these WAIT lines>\""
+		if slices.ContainsFunc(nx, func(n string) bool { return strings.HasSuffix(n, " are open") && strings.Contains(n, ": findings ") }) {
+			act = "route each open finding to a unit, or set its outcome (ends.md), then taco wait"
+		}
+		fmt.Fprintf(e.stdout, "STALL: no row can start: %s: %s\n", strings.Join(nx, "; "), act)
 		return exitFail, true
 	}
 	return 0, false
@@ -1431,10 +2084,30 @@ func waitOnce(e *env, root string, now time.Time) (int, bool) {
 // usage hold that stands (limit) or has passed, a stall, a session gone; dup
 // is the ERROR line of one session running twice.
 func watched(e *env, root string, u []string, l look, now time.Time) (_ look, limit bool, dup string) {
-	if h, ok := strings.CutPrefix(l.phase, "hold:"); ok && l.event == "" {
-		limit = true
-		if t, err := time.Parse(time.RFC3339, h); err != nil || !wallClock().Before(t) { // a reset is a clock time, no age
-			l = l.ev(l.cursor, "work", fmt.Sprintf("RESUMED %s reset=%s", u[0], t.Add(-5*time.Minute).UTC().Format(time.RFC3339)), "")
+	// A usage limit holds the account it was met on, the session's own: spawns
+	// wait only while that account is the active one, and a session held on an
+	// account no longer active is reported once, with its resume there.
+	if h, ok := usageHeld(l.phase); ok && l.event == "" {
+		t, err := time.Parse(time.RFC3339, h)
+		active, moved := accountMoved(e, lineAccount(u))
+		switch {
+		case err != nil || !wallClock().Before(t): // a reset is a clock time, no age
+			// a unit's session goes on by itself and nothing needs the
+			// executive: an OK line, no event; spawns wait one more pass. The
+			// review's stays its event, whose act prompts it on (watchReview).
+			limit = true
+			r := fmt.Sprintf("%s reset=%s", u[0], t.Add(-5*time.Minute).UTC().Format(time.RFC3339))
+			if u[0] == reviewID {
+				l = l.ev(l.cursor, "work", "RESUMED "+r, "")
+				break
+			}
+			l.phase = "work"
+			fmt.Fprintln(e.stdout, "OK resumed "+r)
+		case !moved:
+			limit = true
+			l.phase = "hold:" + h // its account active again: a later move is reported again
+		case strings.HasPrefix(l.phase, "hold:"):
+			l = l.ev(l.cursor, "held:"+h, fmt.Sprintf("HELD %s account=%s reset=%s active=%s", u[0], lineAccount(u), t.Add(-5*time.Minute).UTC().Format(time.RFC3339), active), "")
 		}
 	}
 	if l.phase == "stall" && !stalled(e, root, u, now) {
@@ -1443,9 +2116,12 @@ func watched(e *env, root string, u []string, l look, now time.Time) (_ look, li
 	if l.event == "" && l.phase == "work" && stalled(e, root, u, now) {
 		l = l.ev(l.cursor, "stall", fmt.Sprintf("STUCK %s no commit and no logged act for %s", u[0], stuckAge), "")
 	}
+	if l.event == "" && l.phase == "work" {
+		l = longLook(e, root, u, l, now)
+	}
 	if l.event == "" && l.phase != "GONE" {
 		if raw, err := agentGet(e, u[1]); err != nil && strings.Contains(raw, "agent_duplicate") {
-			return l, limit, "ERROR herdr: " + raw + dupAct(raw, u[2]) // F41: never a GONE, whose --resume starts a third
+			return l, limit, "ERROR herdr: " + raw + dupAct(raw, u[2]) // never a GONE, whose --resume starts a third
 		} else if err != nil && gone(raw) {
 			l = l.ev(l.cursor, "GONE", fmt.Sprintf("GONE %s sid=%s", u[0], u[3]), savedYAML(root, u[0]))
 		}
@@ -1460,7 +2136,7 @@ func watched(e *env, root string, u []string, l look, now time.Time) (_ look, li
 // does (an act sets work; a stall's clock is restarted by waitOnce).
 func standing(e *env, u []string, phase string) bool {
 	switch phase {
-	case "VERDICT", "IDLE", "EXIT":
+	case "VERDICT", "IDLE", "EXIT", "DENIED":
 		st := agentStatus(e, u[1])
 		return st == "idle" || st == "done"
 	case "DIALOG", "PLAN":
@@ -1475,15 +2151,32 @@ func standing(e *env, u []string, phase string) bool {
 	return false
 }
 
-// bgQuiet reports a standing IDLE beside a background task that may still
-// wake the unit, printed last less than bgWake ago (F76): it comes again only
-// after bgWake from its event file's last print. With no such task, at once.
-func bgQuiet(e *env, u []string, phase, ef string, now time.Time) bool {
-	if phase != "IDLE" || !lastStop(logPath(e, u[4], u[3])).bg() {
-		return false
+// retell applies the rule across executives: events are told once to each, so
+// when the header names an executive other than the one told last
+// (work/scratch/told.md), every unit event still standing is printed in one
+// pass and the rows', loops' and ALLWAIT's marks are cleared to be told anew.
+func retell(e *env, root, name string) bool {
+	tf := filepath.Join(root, "work", "scratch", "told.md")
+	b, err := os.ReadFile(tf)
+	os.WriteFile(tf, []byte(name+"\n"), 0o644)
+	if err != nil || strings.TrimSpace(string(b)) == name {
+		return false // a first wait has been told nothing
 	}
-	fi, err := os.Stat(ef)
-	return err == nil && ago(now, fi.ModTime()) < bgWake
+	setHeader(root, "seen", "")
+	os.Remove(filepath.Join(root, "work", "scratch", "allwait.md"))
+	for _, f := range loopLines(root) {
+		if len(f) == 6 {
+			setLoopSeen(root, f[1], slices.DeleteFunc(strings.Split(f[5], ","), func(k string) bool { return k == "-" || !strings.HasPrefix(k, "blk:") }))
+		}
+	}
+	told := false
+	for _, u := range unitLines(root) {
+		if ev, err := os.ReadFile(filepath.Join(root, "work", "scratch", "event-"+u[0]+".md")); err == nil && standing(e, u, u[6]) {
+			fmt.Fprint(e.stdout, string(ev))
+			told = true
+		}
+	}
+	return told
 }
 
 // rowKey is row n's key in the header's seen=: its words joined, with no
@@ -1510,27 +2203,33 @@ func dupAct(raw, pane string) string {
 
 func mustInt(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }
 
-// retryRecords retries each record exit --end --record left pending (F32):
-// one whose row is ticked (recorded by hand) goes; one that lands prints
-// record's OK line. pending is the units still unrecorded; with none of this
+// retryRecords retries each record left pending (F32) by record itself,
+// which reads whether it landed from git, not from the row's tick: one that
+// lands, or finishes its tail, prints record's OK line, and one ticked by
+// another hand is dropped with record's line. pending is the units whose
+// args file stands (a record not landed, or a tail still waiting on a live
+// unit's file, or running in another process); with none of this
 // checkout's units live, a failed retry is the ERROR (stop, exit 1).
 func retryRecords(e *env, root, doc string) (pending []string, code int, stop bool) {
 	fs, _ := filepath.Glob(filepath.Join(root, "work", "scratch", "record-*.args"))
 	d, _ := readPlan(abs(root, doc))
 	for _, f := range fs {
 		unit := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "record-"), ".args")
-		if b := d.findOr(unit); b == nil || b.ticked {
+		if d.findOr(unit) == nil {
 			os.Remove(f)
 			continue
 		}
 		args, _ := os.ReadFile(f)
 		var buf bytes.Buffer
-		if cmdRecord(&env{e.stdin, &buf, &buf, root, e.getenv}, lines(string(args))) == exitOK {
-			os.Remove(f)
-			for _, ln := range lines(buf.String()) {
-				if strings.HasPrefix(ln, "OK ") {
-					fmt.Fprintln(e.stdout, ln)
-				}
+		code := cmdRecord(&env{e.stdin, &buf, &buf, root, e.getenv}, lines(string(args)))
+		for _, ln := range lines(buf.String()) {
+			if code == exitOK && strings.HasPrefix(ln, "OK ") {
+				fmt.Fprintln(e.stdout, ln)
+			}
+		}
+		if code == exitOK || strings.Contains(buf.String(), "a record of "+unit+" is running") {
+			if exists(f) {
+				pending = append(pending, unit)
 			}
 			continue
 		}

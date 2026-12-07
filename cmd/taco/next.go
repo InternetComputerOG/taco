@@ -1,6 +1,6 @@
 package main
 
-// taco next (coord-design §4; audit rows C45, C98, P35): what may start next,
+// taco next: what may start next,
 // in a run's doc or, with --run, in the build order.
 
 import (
@@ -46,7 +46,7 @@ func cmdNext(e *env, args []string) int {
 	ok := false
 	for _, l := range lines {
 		fmt.Fprintln(e.stdout, l)
-		ok = ok || !strings.HasPrefix(l, "WAIT ")
+		ok = ok || !strings.HasPrefix(l, "WAIT ") && !strings.HasPrefix(l, "AWAIT ")
 	}
 	if !ok {
 		return exitFail
@@ -54,15 +54,21 @@ func cmdNext(e *env, args []string) int {
 	return exitOK
 }
 
-// nextUnits is NEXT, CLOSEOUT, HUMAN or GROUP for the first unticked row
-// (units are serial unless a Parallel: line groups them), WAIT for the rest,
-// HOLD for a unit that would start but for a gate in words (D8).
+// nextUnits is NEXT, ACT, CLOSEOUT, HUMAN or GROUP for the first unticked
+// row (units are serial unless a Parallel: line groups them), WAIT for the
+// rest, HOLD for a unit that would start but for a gate in words, and AWAIT
+// for each hold row.
 func nextUnits(root, doc string) ([]string, string) {
 	d, err := readPlan(abs(root, doc))
 	if err != nil {
 		return nil, "no doc at " + doc
 	}
-	group := map[string]string{} // unit → its group line's head (F55: only a line of unit ids)
+	return nextOf(root, d), ""
+}
+
+// nextOf is nextUnits' lines for d, a version of the doc.
+func nextOf(root string, d *planDoc) []string {
+	group := map[string]string{} // unit → its group line's head (only a line of unit ids)
 	for _, l := range d.parallel {
 		g, _, _ := strings.Cut(strings.TrimPrefix(l, "Parallel: "), " · ")
 		for _, id := range d.members(l) {
@@ -83,14 +89,25 @@ func nextUnits(root, doc string) ([]string, string) {
 	var first *block
 	holder := "" // an executive, developer or group row: it holds every row after it
 	for _, b := range d.blocks {
-		if b.ticked || b.nb {
+		// A run again in progress leaves the row ticked on disk until its
+		// tail: the row is pending, not done.
+		pend := filepath.Join(root, "work", "scratch", "record-"+b.id+".args")
+		if a, _ := os.ReadFile(pend); b.ticked && !slices.Contains(strings.Split(string(a), "\n"), "--again") || b.nb || b.template { // a template is the form of its passes, no row
+			continue
+		}
+		if b.hold { // it holds only the rows whose Entry: names it
+			if f := gateFaults(d, b); len(f) > 0 {
+				out = append(out, "HOLD "+b.id+": "+f[0])
+			} else {
+				out = append(out, "AWAIT "+b.id+": "+b.who)
+			}
 			continue
 		}
 		gr := group[b.id]
-		// F31: a later unit row starts beside the first when no earlier
+		// A later unit row starts beside the first when no earlier
 		// unticked row and no live unit holds a repo it writes (ends.md:
 		// units of different repos act at once), and neither its Entry: nor
-		// a Serial: line orders it after an unticked row (F56). An
+		// a Serial: line orders it after an unticked row. An
 		// executive, developer or group row holds the rest.
 		if holder != "" {
 			out = append(out, fmt.Sprintf("WAIT %s: after %s", b.id, holder))
@@ -122,6 +139,11 @@ func nextUnits(root, doc string) ([]string, string) {
 		if why == "" {
 			why = entryHolds(d, b)
 		}
+		// An args file is a record (or a run again) in progress: its row on
+		// disk may lag HEAD, and the wait finishes it before anything starts it.
+		if why == "" && exists(pend) {
+			why = "its record is pending: taco wait finishes it, or taco record " + b.id + " --again"
+		}
 		if why == "" && first == b {
 			switch {
 			case gr != "":
@@ -129,6 +151,9 @@ func nextUnits(root, doc string) ([]string, string) {
 				continue
 			case b.closeout:
 				out = append(out, "CLOSEOUT "+b.id)
+				continue
+			case b.act:
+				out = append(out, "ACT "+b.id)
 				continue
 			case b.human:
 				out = append(out, "HUMAN "+b.id)
@@ -140,7 +165,7 @@ func nextUnits(root, doc string) ([]string, string) {
 				why = fmt.Sprintf("unit %s is live in %s", u, r)
 			}
 		}
-		hold := gateFaults(d, b, b.tier == "deploy") // D8: a gate in words holds the unit
+		hold := gateFaults(d, b) // a gate in words holds the unit
 		switch {
 		case why != "":
 			out = append(out, "WAIT "+b.id+": "+why)
@@ -155,137 +180,182 @@ func nextUnits(root, doc string) ([]string, string) {
 	if len(out) == 0 {
 		out = append(out, "WAIT -: every row is ticked")
 	}
-	return out, ""
+	return out
 }
 
-// entryHolds is "" when every row the Entry: or Depends on: names, and every row a Serial:
-// line puts before b, is ticked, else why not.
+// entryHolds is "" when every typed condition of b's Entry: and Depends on:
+// holds no more, every row a Serial: line puts before b is ticked, and no
+// unanswered ask's blocks= names b; else why not.
 func entryHolds(d *planDoc, b *block) string {
 	for _, l := range d.serial {
 		m := d.members(l)
 		for _, id := range m[:max(slices.Index(m, b.id), 0)] {
-			if o := d.find(id); !o.ticked && !o.nb { // F63: nothing ticks a non-blocking row before close-out
+			if o := d.find(id); !o.ticked && !o.nb { // nothing ticks a non-blocking row before close-out
 				return "Serial: " + id + " is not ticked"
 			}
 		}
 	}
-	for _, o := range entryIDs(d, b) {
-		if !o.ticked {
-			return "Entry: " + o.id + " is not ticked"
+	for _, c := range conds(d, b) {
+		switch c.kind {
+		case "row":
+			if !d.find(c.arg).ticked {
+				return "Entry: " + c.arg + " is not ticked"
+			}
+		case "ask":
+			if a, _ := os.ReadFile(filepath.Join(d.co, "work", "scratch", "asks", c.arg+".md")); !answered.Match(a) {
+				return "ask " + c.arg + " is not answered"
+			}
+		case "run":
+			if !runMerged(d.co, c.arg) {
+				return "run " + c.arg + " is not merged"
+			}
+		case "findings":
+			if f := openFindings(d); len(f) > 0 {
+				return "findings " + strings.Join(f, ", ") + " are open"
+			}
+		}
+	}
+	// An ask's first line names what it blocks: `ask <id> unit=<u> blocks=<a,b>`.
+	asks, _ := filepath.Glob(filepath.Join(d.co, "work", "scratch", "asks", "*.md"))
+	for _, a := range asks {
+		t, _ := os.ReadFile(a)
+		first, _, _ := strings.Cut(string(t), "\n")
+		for _, w := range strings.Fields(first) {
+			if v, ok := strings.CutPrefix(w, "blocks="); ok && slices.Contains(strings.Split(v, ","), b.id) && !answered.Match(t) {
+				return "ask " + strings.TrimSuffix(filepath.Base(a), ".md") + " is not answered"
+			}
 		}
 	}
 	return ""
 }
 
-// entryIDs is the rows b's Entry: and Depends on: name (F101), b aside.
+// runMerged reports whether run's row in the build order at co's
+// origin/main reads closed: the conductor's merge commit sets it (loops.md §6).
+func runMerged(co, run string) bool {
+	bo, _ := readObj(filepath.Join(co, projectJSON))["build_order"].(string)
+	if filepath.IsAbs(bo) {
+		bo, _ = filepath.Rel(co, bo)
+	}
+	t, err := git(co, "show", "origin/main:"+filepath.ToSlash(bo))
+	if bo == "" || err != nil {
+		return false
+	}
+	rows, _ := runTable(t)
+	return slices.ContainsFunc(rows, func(r map[string]string) bool { return r["run"] == run && r["status"] == "closed" })
+}
+
+// openFindings is the ids of d's route-1 and route-2 findings whose outcome,
+// the last ` · ` field, is missing or starts with an opening word, and does
+// not route the finding to a unit recorded since: the first row id the
+// outcome names (`queued for C.2`, `open: A.1`), ticked, closes it where
+// that unit's record lands, with no hand edit of the register left to the
+// executive. Any other outcome (`resolved`, `done`) has closed it (ship F14).
+func openFindings(d *planDoc) []string {
+	var out []string
+	for _, l := range d.findings {
+		f := strings.Split(l, " · ")
+		r := ""
+		for _, x := range f[1:] {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(x), "route "); ok && r == "" {
+				r = firstWord(v)
+			}
+		}
+		o := strings.ToLower(strings.TrimSpace(f[len(f)-1]))
+		var to *block
+		for _, w := range strings.Fields(f[len(f)-1]) {
+			if to = d.find(strings.Trim(w, ".,;:`()[]")); to != nil {
+				break
+			}
+		}
+		none := len(f) < 3 || strings.HasPrefix(o, "route ")
+		if (r == "1" || r == "2") && (none || slices.ContainsFunc(opening, func(w string) bool { return strings.HasPrefix(o, w) })) && (to == nil || !to.ticked) {
+			out = append(out, f[0])
+		}
+	}
+	return out
+}
+
+// entryIDs is the rows b's Entry: and Depends on: name.
 func entryIDs(d *planDoc, b *block) []*block {
 	var out []*block
-	for _, w := range strings.FieldsFunc(b.entry, func(r rune) bool { return r == ' ' || r == ',' || r == ';' }) {
-		w = strings.Trim(w, ".:`[]()") // F90: ``Entry: `C.1` ticked``
-		if o := d.find(w); o != nil && o != b && !slices.Contains(out, o) {
+	for _, c := range conds(d, b) {
+		if o := d.find(c.arg); c.kind == "row" && !slices.Contains(out, o) {
 			out = append(out, o)
 		}
 	}
 	return out
 }
 
-// unitRepos is the repos b writes, by basename: a child-only unit's child
-// alone, with its root from this one (spawn's --cwd); else this repo and
-// each repo its Writes: names: a `children` root by its basename (F90:
-// `../../ws/kid/…` is kid), else the folder after its ../.
+// unitRepos is the repos b writes, by basename, and its root from this one
+// when that is not this repo (spawn's --cwd): its own root's (unitRoot)
+// first, then each other repo its Writes: list names: this repo, a
+// `children` repo by its name (a child two folders up is still itself), else
+// the folder beside this repo the path lies in.
 func unitRepos(root string, b *block) ([]string, string) {
-	if c := childOnly(root, b); c != "" {
-		r, _ := filepath.Rel(root, c)
-		return []string{filepath.Base(c)}, r
+	u, rr := unitRoot(root, b), realPath(root)
+	kid := ""
+	if realPath(u) != rr {
+		kid, _ = filepath.Rel(root, u)
 	}
-	kids := children(readObj(filepath.Join(root, projectJSON)), root)
-	repos := []string{filepath.Base(root)}
-	for _, l := range b.lines {
-		if !writesRE.MatchString(l) {
+	repos := []string{filepath.Base(u)}
+	for _, p := range b.paths {
+		r := ""
+		switch {
+		case covers([]string{realPath(u)}, p):
 			continue
-		}
-		for _, w := range strings.Fields(l) {
-			w = strings.TrimRight(strings.TrimLeft(w, "`("), "`;,.:)")
-			if !strings.HasPrefix(w, "../") {
+		case covers([]string{rr}, p):
+			r = filepath.Base(root)
+		case childOf(root, p) != "":
+			r = filepath.Base(childOf(root, p))
+		default:
+			rel, err := filepath.Rel(filepath.Dir(rr), p)
+			if err != nil || strings.HasPrefix(rel, "..") {
 				continue
 			}
-			r := ""
-			for _, c := range kids {
-				if p := abs(root, w); p == c || strings.HasPrefix(p, c+"/") {
-					r = filepath.Base(c)
-				}
-			}
-			if r == "" {
-				r, _, _ = strings.Cut(strings.TrimPrefix(w, "../"), "/")
-			}
+			r, _, _ = strings.Cut(rel, "/")
+		}
+		if !slices.Contains(repos, r) {
 			repos = append(repos, r)
 		}
 	}
-	return repos, ""
+	return repos, kid
 }
 
-// pathTok is a Writes: token naming a file or folder: one holding a /, a
-// file extension, or a bare upper-case stem (README).
-var pathTok = regexp.MustCompile(`/|^[\w-]+\.[A-Za-z]\w*$|^[A-Z][A-Z0-9_]+$`)
-
-// childOnly is the root of the one `children` repo b's Writes: lies wholly
-// in (F31), else "": every token is a path under it (../<child>…, ~/… or
-// absolute), or a relative path in the parentheses after one. Any other
-// word (prose may name this repo: "this doc", "src"), a path in this repo or
-// elsewhere, or a second child makes it a parent unit: a false parent
-// verdict only serializes, a false child one would escape this repo's rule.
-func childOnly(root string, b *block) string {
-	kids := children(readObj(filepath.Join(root, projectJSON)), root)
-	under := func(p string) string {
-		for _, c := range kids {
-			if p == c || strings.HasPrefix(p, c+"/") {
-				return c
-			}
+// childOf is the `children` root resolved path p lies in, else "": the
+// longest, so a root nested in another is its own.
+func childOf(root, p string) string {
+	best, n := "", 0
+	for _, c := range children(readObj(filepath.Join(root, projectJSON)), root) {
+		if rc := realPath(c); covers([]string{rc}, p) && len(rc) > n {
+			best, n = c, len(rc)
 		}
+	}
+	return best
+}
+
+// childOnly is the root of the one `children` repo b's Writes: list lies
+// wholly in, else "". A note word (prose may name this repo), a path in
+// this repo or elsewhere, or a second child makes it a parent unit: a false
+// parent verdict only serializes, a false child one would escape this
+// repo's rule.
+func childOnly(root string, b *block) string {
+	if b.note {
 		return ""
 	}
-	for _, l := range b.lines {
-		if !writesRE.MatchString(l) {
-			continue
+	got := ""
+	for _, p := range b.paths {
+		c := childOf(root, p)
+		if c == "" || got != "" && got != c {
+			return ""
 		}
-		_, w, _ := strings.Cut(l, "Writes:")
-		w = strings.NewReplacer("(", " ( ", ")", " ) ").Replace(strings.TrimPrefix(w, "**"))
-		got, last := "", ""
-		var paren []string // the child each open parenthesis belongs to, "" for none
-		for _, t := range strings.FieldsFunc(w, func(c rune) bool { return strings.ContainsRune(" \t,;`", c) }) {
-			c := ""
-			switch t = strings.TrimRight(t, ".:"); {
-			case t == "(":
-				paren = append(paren, last)
-				continue
-			case t == ")":
-				if len(paren) > 0 {
-					paren = paren[:len(paren)-1]
-				}
-				last = ""
-				continue
-			case !pathTok.MatchString(t):
-				return "" // prose ("this doc", "the ledger", "and") may name this repo
-			case strings.HasPrefix(t, "~/"):
-				c = under(filepath.Join(os.Getenv("HOME"), t[2:]))
-			case strings.HasPrefix(t, "../") || filepath.IsAbs(t):
-				c = under(abs(root, t))
-			case len(paren) > 0:
-				c = paren[len(paren)-1] // a relative path in a child's parentheses is the child's
-			}
-			if c == "" || got != "" && got != c {
-				return ""
-			}
-			got, last = c, c
-		}
-		return got
+		got = c
 	}
-	return ""
+	return got
 }
 
 // nextRuns reads the build order's ## Runs: START for a planned row whose
 // after runs are closed and, where its brief asks for one (Parallel runs
-// exception 2), whose Entry line carries go: <date> (C98).
+// exception 2), whose Entry line carries go: <date>.
 func nextRuns(root string) ([]string, string) {
 	bo, _ := readObj(filepath.Join(root, projectJSON))["build_order"].(string)
 	if bo == "" {
@@ -315,7 +385,7 @@ func nextRuns(root string) ([]string, string) {
 				why = append(why, a+" is "+or(status[a]))
 			}
 		}
-		// F89: a brief taco cannot find has no serial mark and no go: gate,
+		// A brief taco cannot find has no serial mark and no go: gate,
 		// so its row never starts.
 		brief := briefOf(text, r["run"], r["brief"])
 		entry := entryLine(brief)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ func refreshFix(t *testing.T, doc, hdr string) (string, string) {
 	t.Helper()
 	d, s := waitFix(t)
 	gitT(t, d, "branch", "-q", "--set-upstream-to=origin/main")
-	write(t, filepath.Join(d, "work", "plans", "coord.md"), doc, 0o644)
+	write(t, filepath.Join(d, "work", "plans", "coord.md"), "signed-off: 2026-12-01\n"+doc, 0o644)
 	gitT(t, d, "add", "-A")
 	if gitOut(d, "status", "--porcelain") != "" {
 		gitT(t, d, "commit", "-q", "-m", "T U.0: doc")
@@ -49,13 +50,13 @@ func asOld(t *testing.T) { as(t, oldSID, "w1:p1") }
 // asArch is the open review's own session, which the fixture knows by pane.
 func asArch(t *testing.T, d string) { as(t, reviewLine(d)[3], reviewLine(d)[2]) }
 
-// opened is refreshFix with the review started and REFRESH printed, the
+// opened is refreshFix with the review started and its OK refresh printed, the
 // architect working.
 func opened(t *testing.T, doc string) (string, string) {
 	t.Helper()
 	d, s := refreshFix(t, doc, "due=asked")
 	write(t, filepath.Join(s, "status-t-architect-r1"), "working", 0o644)
-	if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || !strings.Contains(out, "\nREFRESH ") {
+	if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || !strings.Contains(out, "\nOK refresh ") {
 		t.Fatalf("the review opens: %d %q", code, out)
 	}
 	return d, s
@@ -153,7 +154,7 @@ func TestRefreshStart(t *testing.T) {
 	setJSON(t, d, projectJSON, "sessions", strings.Replace(readSessions(t, d), `"architect":{`, `"architect":{"mode":"plan",`, 1))
 	code, out := waitCall(t, d, "--timeout", "0")
 	if code != exitOK || !strings.HasPrefix(out, "OK spawn t-architect-r1 pane=w1:p8 sid=") || strings.Contains(out, "t-p-4") ||
-		!strings.Contains(out, "\nREFRESH t-architect-r1 pane=w1:p8 (count): ") || !strings.Contains(out, "act on nothing") || !strings.Contains(out, "answer what it asks") || !strings.HasSuffix(out, "end your turn\n") {
+		!strings.Contains(out, "\nOK refresh t-architect-r1 pane=w1:p8 (count): ") || !strings.Contains(out, "act on nothing") || !strings.Contains(out, "answer what it asks") || !strings.HasSuffix(out, timeoutLine) {
 		t.Fatalf("the start: %d %q", code, out)
 	}
 	a := startArgs(t, s)
@@ -170,7 +171,7 @@ func TestRefreshStart(t *testing.T) {
 	}
 	write(t, filepath.Join(s, "status-t-architect-r1"), "working", 0o644)
 	for i := 0; i < 2; i++ { // one REFRESH; the wait only watches
-		if code, out := waitCall(t, d, "--timeout", "0"); code != exitFail || out != timeoutLine {
+		if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || out != timeoutLine {
 			t.Errorf("the watch, pass %d: %d %q", i, code, out)
 		}
 	}
@@ -182,7 +183,7 @@ func TestRefreshStart(t *testing.T) {
 	u := reviewLine(d)
 	u[6] = "new"
 	setUnitLine(d, reviewID, strings.Join(u, " "))
-	if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || !strings.HasPrefix(out, "REFRESH ") {
+	if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || !strings.HasPrefix(out, "OK refresh ") {
 		t.Errorf("REFRESH after a kill: %d %q", code, out)
 	}
 	// progress= hours old: no STALL stops the run under a review.
@@ -192,7 +193,7 @@ func TestRefreshStart(t *testing.T) {
 	}
 }
 
-// G.7: the pass that clears the unit which brings the count starts the review,
+// the pass that clears the unit which brings the count starts the review,
 // not the next unit.
 func TestRefreshSamePass(t *testing.T) {
 	d, _ := waitFix(t)
@@ -205,7 +206,7 @@ func TestRefreshSamePass(t *testing.T) {
 	gitT(t, d, "push", "-q", "origin", "main")
 	logRecs(t, d, coordSID, stopRec(2), gateSaw(t, d, "U.1", greenYAML))
 	code, out := waitCall(t, d, "--timeout", "0")
-	if code != exitOK || !strings.Contains(out, "OK record U.1 commit=") || !strings.Contains(out, "OK spawn t-architect-r1 ") || !strings.Contains(out, "\nREFRESH ") || strings.Contains(out, "t-u-2") {
+	if code != exitOK || !strings.Contains(out, "OK record U.1 commit=") || !strings.Contains(out, "OK spawn t-architect-r1 ") || !strings.Contains(out, "\nOK refresh ") || strings.Contains(out, "t-u-2") {
 		t.Errorf("%d %q", code, out)
 	}
 }
@@ -224,6 +225,63 @@ func readSessions(t *testing.T, d string) string {
 		parts = append(parts, fmt.Sprintf(`"%s":{"model":"%v","effort":"%v",%s"use":"u"}`, k, m["model"], m["effort"], map[bool]string{true: "", false: fmt.Sprintf(`"mode":"%v",`, m["mode"])}[k == "architect"]))
 	}
 	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// L.2 (Q4): the executive's last ctx at refresh_context makes the review due,
+// a reason of its own; below it, or at 0, the next unit starts; each trigger
+// switches alone.
+func TestRefreshContext(t *testing.T) {
+	tok := func(ctx int) string {
+		return fmt.Sprintf(`{"kind":"tokens","event":"Stop","t":"2026-12-02T10:00:00Z","sid":"%s","f":{"file":"main","ctx":%d}}`, oldSID, ctx)
+	}
+	for _, c := range []struct {
+		name, keys string // keys: refresh_context, refresh_units ("" absent)
+		ctx        int
+		hdr        string
+		want       string // the due reason, "" the next unit
+	}{
+		{"at the line", "1000", 1000, "", "context"},
+		{"below the line", "1000", 999, "", ""},
+		{"absent is 200000", "", 200000, "", "context"},
+		{"off at 0", "0", 900000, "", ""},
+		{"context alone, the count off", "1000,0", 1000, "cleared=40", "context"},
+		{"the count alone, context off", "0,1", 900000, "cleared=1 due=count", "count"},
+		{"a count due stays count", "1000", 1000, "cleared=20 due=count", "count"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, _ := refreshFix(t, phaseDoc(30, 3, ""), c.hdr)
+			ks := strings.Split(c.keys, ",")
+			if ks[0] != "" {
+				setJSON(t, d, projectJSON, "refresh_context", ks[0])
+			}
+			if len(ks) > 1 {
+				setJSON(t, d, projectJSON, "refresh_units", ks[1])
+			}
+			if c.keys != "" {
+				gitT(t, d, "commit", "-q", "-am", "T U.0: keys")
+				gitT(t, d, "push", "-q", "origin", "main")
+			}
+			logRecs(t, d, oldSID, tok(c.ctx))
+			_, out := waitCall(t, d, "--timeout", "0")
+			if c.want == "" {
+				if reviewLine(d) != nil || !strings.Contains(out, "OK spawn t-p-4 ") || hdr(d, "due") != "" {
+					t.Errorf("due=%q %q", hdr(d, "due"), out)
+				}
+			} else if reviewLine(d) == nil || !strings.Contains(out, "("+c.want+")") {
+				t.Errorf("due=%q %q", hdr(d, "due"), out)
+			}
+		})
+	}
+	// a unit live: due marked, the start waits for it (the same rules).
+	d, s := refreshFix(t, phaseDoc(30, 3, ""), "")
+	setJSON(t, d, projectJSON, "refresh_context", "1000")
+	logRecs(t, d, oldSID, tok(5000))
+	live(t, s, "t-p-4", "w1 w1:p3")
+	write(t, filepath.Join(s, "status-t-p-4"), "working", 0o644)
+	setUnitLine(d, "P.4", "P.4 t-p-4 w1:p3 "+coordSID+" "+filepath.Base(d)+" "+now()+" work 0 - 0")
+	if _, out := waitCall(t, d, "--timeout", "0"); reviewLine(d) != nil || hdr(d, "due") != "context" || strings.Contains(out, "OK spawn") {
+		t.Errorf("a live unit: due=%q %q", hdr(d, "due"), out)
+	}
 }
 
 // (2) What holds a due review back, and what it holds back.
@@ -482,10 +540,6 @@ func TestRefreshFails(t *testing.T) {
 			write(t, filepath.Join(s, "status-t-architect-r1"), "idle", 0o644)
 			logRecs(t, d, reviewLine(d)[3], stopRec(2), gateSaw(t, d, reviewID, greenYAML))
 		}},
-		{"a dialog", "DIALOG review Bash", func(t *testing.T, d, s string) {
-			write(t, filepath.Join(s, "status-t-architect-r1"), "blocked", 0o644)
-			logRecs(t, d, reviewLine(d)[3], `{"kind":"event","event":"PermissionRequest","tool":"Bash","t":"`+ts(2*time.Minute)+`"}`)
-		}},
 		{"stalled", "STUCK review no commit", func(t *testing.T, d, s string) {
 			u := reviewLine(d)
 			u[5] = time.Now().Add(-4 * time.Hour).UTC().Format("2006-01-02T15:04:05Z")
@@ -525,7 +579,7 @@ func TestRefreshFails(t *testing.T) {
 				t.Errorf("a new session, REFRESH not said again: %q", u)
 			}
 			write(t, filepath.Join(s, "status-t-architect-r1"), "working", 0o644)
-			if code, out := waitCall(t, d, "--timeout", "0"); code != exitFail || out != timeoutLine {
+			if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || out != timeoutLine {
 				t.Errorf("the restarted review, watched: %d %q", code, out)
 			}
 			fail()
@@ -572,7 +626,7 @@ func TestRefreshLimit(t *testing.T) {
 		transcript(t, sid, msg)
 		logRecs(t, d, sid, `{"kind":"event","event":"StopFailure","f":{"error":"rate_limit"},"t":"`+ts(0)+`"}`)
 		for i := 0; i < 2; i++ {
-			if code, out := waitCall(t, d, "--timeout", "0"); code != exitFail || out != timeoutLine || !strings.HasPrefix(reviewLine(d)[6], "hold:") {
+			if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || out != timeoutLine || !strings.HasPrefix(reviewLine(d)[6], "hold:") {
 				t.Errorf("%s: held: %d %q", msg, code, out)
 			}
 		}
@@ -593,7 +647,7 @@ func TestRefreshTakeover(t *testing.T) {
 	handOff(t, d, s)
 	asOld(t)
 	write(t, filepath.Join(s, "status-t-executive-r1"), "working", 0o644)
-	if code, out := waitCall(t, d, "--timeout", "0"); code != exitFail || out != timeoutLine || hdr(d, "name") != "t-executive-r1" {
+	if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || out != timeoutLine || hdr(d, "name") != "t-executive-r1" {
 		t.Errorf("working: %d %q", code, out)
 	}
 	for _, c := range [][2]string{{"blocked", "DIALOG t-executive-r1 herdr: "}, {"idle", `IDLE t-executive-r1 before its first taco wait: herdr agent prompt t-executive-r1 "taco wait work/plans/coord.md", then taco wait`}} {
@@ -603,7 +657,7 @@ func TestRefreshTakeover(t *testing.T) {
 		}
 	}
 	takeoverGrace = time.Hour // its start may still be under way
-	if code, out := waitCall(t, d, "--timeout", "0"); code != exitFail || out != timeoutLine {
+	if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || out != timeoutLine {
 		t.Errorf("within the grace: %d %q", code, out)
 	}
 	takeoverGrace = 0
@@ -647,6 +701,86 @@ func TestRefreshUnwatched(t *testing.T) {
 	}
 }
 
+// execUnwatched is waitFix's tree (a live unit line) whose header names sid
+// as the executive, the gate's poll short.
+func execUnwatched(t *testing.T, sid string) (string, func(...any) map[string]any) {
+	d, _ := waitFix(t)
+	inv := filepath.Join(d, "work", "scratch", "executive.md")
+	write(t, inv, strings.Replace(readFileT(t, inv), "t-executive-r0 x ", "t-executive-r0 "+sid+" ", 1), 0o644)
+	old := unwatchedPoll
+	unwatchedPoll = 5 * time.Millisecond
+	t.Cleanup(func() { unwatchedPoll = old })
+	return d, func(kv ...any) map[string]any { return gate(t, "stop-gate", d, stopIn(sid, kv...), nil) }
+}
+
+// V169 (D4): the executive ends its turn with a unit line live and no taco
+// wait live; the stop gate sends it on to arm the wait.
+func TestStopGateExecutiveUnwatched(t *testing.T) {
+	_, stop := execUnwatched(t, "77777777-1111-4222-8333-444444444444")
+	out := stop()
+	r, _ := out["reason"].(string)
+	if out["decision"] != "block" || !strings.Contains(r, "taco wait") {
+		t.Fatalf("a live unit, no wait live: the executive's stop is blocked: %v", out)
+	}
+}
+
+// V169's cut: an executive's Stop at 23:18:45Z beside a live unit and no
+// wait, which v0.0.3's gate passed, is blocked.
+func TestReplayV169Unwatched(t *testing.T) {
+	var stop map[string]any
+	for _, ln := range replayCut(t, "V169.jsonl", "") {
+		var r map[string]any
+		json.Unmarshal([]byte(ln), &r)
+		if r["event"] == "Stop" && r["kind"] == "event" {
+			stop = r
+		}
+		if r["hook"] == "stop-gate" && r["decision"] != "pass" {
+			t.Fatalf("the cut's gate decision: %v", r)
+		}
+	}
+	_, gateOf := execUnwatched(t, stop["sid"].(string))
+	f, _ := stop["f"].(map[string]any)
+	out := gateOf("stop_hook_active", f["stop_hook_active"])
+	if r, _ := out["reason"].(string); out["decision"] != "block" || !strings.Contains(r, "Run taco wait in the background") {
+		t.Errorf("V169.jsonl's Stop: %v", out)
+	}
+}
+
+// D4's refusal cases: the gate's block holds only for the executive with a
+// line standing and no wait live, nor while one starts.
+func TestStopGateUnwatchedRefusals(t *testing.T) {
+	const sid = "77777777-1111-4222-8333-444444444444"
+	d, stop := execUnwatched(t, sid)
+	blocked := func(out map[string]any) bool {
+		r, _ := out["reason"].(string)
+		return out["decision"] == "block" && strings.Contains(r, "no taco wait is live")
+	}
+	if blocked(stop("stop_hook_active", true)) || blocked(gate(t, "stop-gate", d, stopIn("88888888-1111-4222-8333-444444444444"), nil)) {
+		t.Error("its second stop, or another session's, passes")
+	}
+	lk, _ := holdWaitLock(d)
+	if blocked(stop()) {
+		t.Error("a live wait watches")
+	}
+	lk.Close()
+	unwatchedPoll = 20 * time.Millisecond
+	go func() { // the wait starting in the background takes the lock a moment later
+		time.Sleep(60 * time.Millisecond)
+		lk, _ := holdWaitLock(d)
+		time.Sleep(time.Second)
+		lk.Close()
+	}()
+	if blocked(stop()) {
+		t.Error("the wait starting")
+	}
+	time.Sleep(1100 * time.Millisecond)
+	inv := filepath.Join(d, "work", "scratch", "executive.md")
+	write(t, inv, strings.SplitAfterN(readFileT(t, inv), "\n", 2)[0], 0o644)
+	if blocked(stop()) {
+		t.Error("no line stands: passes")
+	}
+}
+
 // (6) While it reviews, the architect alone commits, and the doc and the
 // ledger alone; after its hand-off, nothing.
 func TestRefreshCommits(t *testing.T) {
@@ -664,27 +798,6 @@ func TestRefreshCommits(t *testing.T) {
 		if c, _, errOut := call(t, d, append([]string{"commit", "-m", "Step log: x"}, p...)...); c != exitUsage || !strings.Contains(errOut, "changes the run's doc (work/plans/coord.md) and the ledger, nothing else") {
 			t.Errorf("%q: %d %q", p, c, errOut)
 		}
-	}
-	vars := map[string]string{"HERDR_PANE_ID": pane}
-	write1 := func(want string, p, reason string) {
-		t.Helper()
-		if _, got, why := hookCall(t, "guard-writes", d, writeIn(p), vars); got != want || !strings.Contains(why, reason) {
-			t.Errorf("write %s: %s %q", p, got, why)
-		}
-	}
-	write1("allow", doc, "")
-	write1("allow", ledger, "")
-	write1("allow", filepath.Join(d, "work", "scratch", "notes.md"), "")
-	write1("allow", filepath.Join(sessionScratch(&env{getenv: func(string) string { return "" }}), "p", "n.md"), "")
-	write1("deny", code, "nothing else")
-	write1("deny", filepath.Join(d, "CLAUDE.md"), "nothing else")
-	runHookCases(t, "guard-shell", []hookCase{
-		{"git commit", d, bashCwd("git commit -m x -- src/x.go", d), vars, "deny", "commits by taco commit"},
-		{"git -C elsewhere", d, bashCwd("git -C "+t.TempDir()+" commit -m x", d), vars, "deny", "commits by taco commit"},
-		{"the old executive's", d, bashCwd("git commit -m x", d), map[string]string{"HERDR_PANE_ID": "w1:p1"}, "deny", "is reviewing this run"},
-	})
-	if _, got, _ := hookCall(t, "guard-writes", d, writeIn(code), map[string]string{"HERDR_PANE_ID": "w1:p3"}); got != "allow" {
-		t.Error("another session's write is as it was")
 	}
 	write(t, filepath.Join(d, "work", "scratch", "board-red"), "", 0o644)
 	if out := stop(t, d, stopIn(sid, "last_assistant_message", greenYAML)); !passes(out) {
@@ -713,7 +826,6 @@ func TestRefreshCommits(t *testing.T) {
 	gitT(t, d, "branch", "-q", "-D", "run/r1")
 
 	handOff(t, d, s)
-	write1("deny", doc, "This review ended with its hand-off")
 	write(t, doc, readFileT(t, doc)+"- late\n", 0o644)
 	as(t, sid, pane)
 	if c, _, errOut := call(t, d, "commit", "-m", "Step log: late", "work/plans/coord.md"); c != exitUsage || !strings.Contains(errOut, "This review ended") {
@@ -761,7 +873,7 @@ func TestRefreshPending(t *testing.T) {
 				}
 				setHeader(d, "due", "asked")
 				write(t, filepath.Join(s, "status-t-architect-r1"), "working", 0o644)
-				if _, out := waitCall(t, d, "--timeout", "0"); !strings.Contains(out, "REFRESH ") || strings.Contains(out, c.want) {
+				if _, out := waitCall(t, d, "--timeout", "0"); !strings.Contains(out, "OK refresh ") || strings.Contains(out, c.want) {
 					t.Fatalf("the review first: %q", out)
 				}
 				if c.name == "ASK" {
@@ -820,7 +932,7 @@ func TestRefreshLoop(t *testing.T) {
 	}
 	// The conductor sees a loop at work, not a finished or a gone one.
 	e := &env{strings.NewReader(""), &strings.Builder{}, &strings.Builder{}, d, os.Getenv}
-	if ev, _, _ := loopEvent(e, d, true); ev != "" {
+	if ev, _ := loopEvent(e, d, true); ev != "" {
 		t.Errorf("the conductor's event during the review: %q", ev)
 	}
 	sid := handOff(t, l, s)
@@ -833,9 +945,9 @@ func TestRefreshLoop(t *testing.T) {
 }
 
 // A session the developer starts is a fresh executive: its claim resets the
-// count and a due count; a phase's or the developer's review stays due.
+// count and a due count or context; a phase's or the developer's review stays due.
 func TestRefreshClaim(t *testing.T) {
-	for _, c := range [][2]string{{"count", ""}, {"phase", "phase"}, {"asked", "asked"}} {
+	for _, c := range [][2]string{{"count", ""}, {"context", ""}, {"phase", "phase"}, {"asked", "asked"}} {
 		d, s := refreshFix(t, phaseDoc(30, 3, ""), "cleared=22 due="+c[0])
 		hd, _ := header(d)
 		os.Remove(filepath.Join(s, "live", "t-executive-r0"))
@@ -863,7 +975,7 @@ func TestRefreshUnitsKey(t *testing.T) {
 	}
 }
 
-// V.1: the faults a fresh review of the code found.
+// the faults a fresh review of the code found.
 func reviewEnv(d string) *env {
 	return &env{strings.NewReader(""), &strings.Builder{}, &strings.Builder{}, d, os.Getenv}
 }
@@ -1176,5 +1288,98 @@ func TestReviewTakeoverWake(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the wake keeps the lock from the new executive's first wait")
 		dropUnitLine(d, "x")
+	}
+}
+
+// A review architect at a dialog of its main session while herdr reads it
+// working (a background agent runs): the DIALOG is a dialog to answer, not a
+// failed review, and a restart of it is not refused for herdr's word.
+func TestReviewDialogWorking(t *testing.T) {
+	d, s := opened(t, phaseDoc(30, 3, ""))
+	sid := reviewLine(d)[3]
+	write(t, filepath.Join(s, "status-t-architect-r1"), "working", 0o644)
+	logRecs(t, d, sid, `{"kind":"event","event":"PermissionRequest","tool":"Bash","text":"ls","t":"`+ts(2*time.Minute)+`"}`)
+	asOld(t)
+	_, out := waitCall(t, d, "--timeout", "0")
+	if !strings.HasPrefix(out, "DIALOG ") {
+		t.Fatalf("no DIALOG for the main-session request: %q", out)
+	}
+	if strings.Contains(out, "review failed") || !strings.Contains(out, "\nls\n") {
+		t.Errorf("the DIALOG is reported as a failure, or without its command: %q", out)
+	}
+	code, sp, _ := call(t, d, "spawn", "refresh", "architect", "work/plans/coord.md")
+	if code == exitOK {
+		return // the restart ran
+	}
+	for i := 0; i < 3; i++ {
+		if _, again := waitCall(t, d, "--timeout", "0"); again == timeoutLine {
+			t.Errorf("the restart was refused (%q) and wait %d reports nothing: %q (DIALOG was %q; closed: %v)", strings.TrimSpace(sp), i+1, again, strings.TrimSpace(out), exists(filepath.Join(s, "closed")))
+			return
+		}
+	}
+}
+
+// a new executive's first wait that does not get the lock leaves
+// takeover= as it was, so the old wait keeps watching.
+func TestTakeoverKeptWhenLockNotHeld(t *testing.T) {
+	d, s := opened(t, phaseDoc(30, 3, ""))
+	sid := handOff(t, d, s)
+	lk, _ := holdWaitLock(d) // the old executive's wait, mid-pass
+	defer lk.Close()
+	old := lockPatience
+	lockPatience = 300 * time.Millisecond
+	defer func() { lockPatience = old }()
+	as(t, sid, "w1:p9")
+	code, out := waitCall(t, d, "--timeout", "0")
+	if code != exitFail || !strings.HasPrefix(out, "FAIL wait: a wait is live") {
+		t.Fatalf("the new wait without the lock: %d %q", code, out)
+	}
+	if got := hdr(d, "takeover"); got != oldSID {
+		t.Errorf("takeover=%q after the new wait failed to get the lock, want %q", got, oldSID)
+	}
+	hd, _ := header(d)
+	if ev, done := watchTakeover(reviewEnv(d), d, oldSID, hd, time.Now(), wallClock()); done && strings.HasPrefix(ev, "OK refreshed") {
+		t.Errorf("the old wait's next pass: %q, though the new executive's wait failed", ev)
+	}
+}
+
+// a review opened by hand whose restart fails to start holds spawns as a
+// wait-started one does.
+func TestHandReviewFailedRestartSpawnsNothing(t *testing.T) {
+	d, s := refreshFix(t, phaseDoc(30, 3, ""), "")
+	write(t, filepath.Join(s, "status-t-architect-r1"), "working", 0o644)
+	if code, out, errOut := call(t, d, "spawn", "refresh", "architect", "work/plans/coord.md"); code != exitOK || reviewLine(d) == nil {
+		t.Fatalf("the review opened by hand: %d %q %q", code, out, errOut)
+	}
+	if _, out := waitCall(t, d, "--timeout", "0"); !strings.Contains(out, "OK refresh t-architect-r1 ") {
+		t.Fatalf("the review watched: %q", out)
+	}
+	os.Remove(filepath.Join(s, "live", "t-architect-r1")) // the review fails
+	if _, out := waitCall(t, d, "--timeout", "0"); !strings.Contains(out, "the review failed: taco spawn refresh architect") {
+		t.Fatalf("its failure: %q", out)
+	}
+	write(t, filepath.Join(s, "start-fail"), "", 0o644)
+	if code, out, _ := call(t, d, "spawn", "refresh", "architect", "work/plans/coord.md"); code != exitFail {
+		t.Fatalf("the restart fails to start: %d %q", code, out)
+	}
+	os.Remove(filepath.Join(s, "start-fail"))
+	_, out := waitCall(t, d, "--timeout", "0")
+	if strings.Contains(out, "OK spawn t-p-") || !strings.Contains(out, "ERROR refresh: the review failed to start twice") {
+		t.Errorf("the next wait with the review owed: line=%v due=%q reviews=%q\n%q", reviewLine(d), hdr(d, "due"), hdr(d, "reviews"), out)
+	}
+}
+
+// the automatic review does not start where the checkout's
+// architect skill has no review-and-refresh mode, and says so once.
+func TestRefreshSkippedWithoutTheMode(t *testing.T) {
+	d, s := refreshFix(t, phaseDoc(30, 3, ""), "due=asked")
+	write(t, filepath.Join(d, ".claude", "skills", "architect", "SKILL.md"), "---\nname: architect\ndescription: plans\ndisable-model-invocation: true\n---\nan older architect\n", 0o644)
+	write(t, filepath.Join(s, "status-t-architect-r1"), "working", 0o644)
+	_, out := waitCall(t, d, "--timeout", "0")
+	if strings.Contains(out, "OK refresh t-") || reviewLine(d) != nil || strings.Count(out, "OK refresh skipped: .claude/skills/architect/SKILL.md has no review-and-refresh mode") != 1 {
+		t.Errorf("the first wait: line=%v\n%q", reviewLine(d), out)
+	}
+	if _, again := waitCall(t, d, "--timeout", "0"); strings.Contains(again, "refresh skipped") || hdr(d, "due") != "" {
+		t.Errorf("said again: due=%q %q", hdr(d, "due"), again)
 	}
 }

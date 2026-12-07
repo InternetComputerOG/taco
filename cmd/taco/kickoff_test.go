@@ -9,13 +9,13 @@ import (
 // planFixture is a doc of two phases: P.1 ticked, then P.2 and P.3 (the
 // phase's last, a review point), then a Refresh: phase closed by /settle S.1,
 // an executive row and a non-blocking developer row.
-const planFixture = "# T\n\nCommit prefix: `TT <unit>: …` here.\n\n## 6. Checklist\n\n" +
+const planFixture = "# T\nsigned-off: 2026-12-01\n\nCommit prefix: `TT <unit>: …` here.\n\n## 6. Checklist\n\n" +
 	"### Phase 1 — one\n\n" +
 	"#### P.1 First\nTier: common · Entry: signed off.\n```\nWrites: a.md\nDone: x.\n```\n- [x] `evidence:` abc\n\n" +
-	"#### P.2 Second\nTier: quick · Entry: P.1 ticked.\n```\nSession: /implement in /r (main).\n- **Writes:** `docs/a.md`; b.md\nDone: y.\n```\n- [ ] `evidence:`\n\n" +
+	"#### P.2 Second\nTier: quick · Entry: P.1 ticked.\n```\nSession: /implement in this checkout (main).\n- **Writes:** `docs/a.md`; b.md\nDone: y.\n```\n- [ ] `evidence:`\n\n" +
 	"#### P.3 Third (review point)\nTier: smartest · Entry: P.2 ticked.\n```\nWrites: c.md\nDone: z.\n```\n- [ ] `evidence:`\n\n" +
 	"### Phase 2 — two\n\nRefresh: at its end.\n\n" +
-	"#### S.1 Settle (review point)\nTier: common · Entry: P.3 ticked.\n```\nSession: /settle in /r (main).\nWrites: anywhere.\nDone: settled.\n```\n- [ ] `evidence:`\n\n" +
+	"#### S.1 Settle (review point)\nTier: common · Entry: P.3 ticked.\n```\nSession: /settle in this checkout (main).\nWrites: anywhere.\nDone: settled.\n```\n- [ ] `evidence:`\n\n" +
 	"#### X.1 Close-out (the executive)\nMeasure.\n- [ ] `evidence:`\n\n" +
 	"#### X.2 Developer close-out (developer row, non-blocking)\nRead.\n- [ ] `evidence:`\n\n## 9. Step log\n\n- 2026-01-01 · drafted\n"
 
@@ -27,7 +27,7 @@ func planProject(t *testing.T, doc string) string {
 	return sf
 }
 
-// C79, P33: --check passes a bulleted Writes:, and names each miss.
+// --check passes a bulleted Writes:, and names each miss.
 func TestKickoffCheck(t *testing.T) {
 	isolate(t)
 	sf := planProject(t, planFixture)
@@ -37,7 +37,7 @@ func TestKickoffCheck(t *testing.T) {
 	bad := strings.NewReplacer(
 		"- **Writes:** `docs/a.md`; b.md\n", "`docs/gone.md`\n",
 		"#### P.3 Third (review point)", "#### P.3 Third",
-		"Session: /settle in /r (main).\n", "",
+		"Session: /settle in this checkout (main).\n", "",
 		"Tier: smartest", "Tier: genius",
 		"Done: z.\n```\n- [ ] `evidence:`\n", "Done: z.\n```\n",
 	).Replace(planFixture)
@@ -45,7 +45,7 @@ func TestKickoffCheck(t *testing.T) {
 	if code, out, _ := call(t, sf, "kickoff", "--check"); code != exitUsage || out != "" {
 		t.Fatalf("no <doc> and no doc=: %d %q", code, out)
 	}
-	want := "FAIL P.2 writes: no Writes: line: write `Writes: <paths>` at column 0 or as a `- **Writes:**` bullet\n" +
+	want := "FAIL P.2 writes: no line-start Writes: line: write `Writes: <paths>` on a line of its own\n" +
 		"FAIL P.2 path: `docs/gone.md` does not exist from " + sf + ": name a path that exists, or drop its backticks\n" +
 		"FAIL P.3 tick: no \"- [ ] `evidence:`\" line, which taco record ticks: write it as the block's last line\n" +
 		"FAIL P.3 tier: Tier: `genius` is not a unit tier, which spawn refuses: write `Tier: common` (one of smartest smarter common quick deploy)\n" +
@@ -54,14 +54,14 @@ func TestKickoffCheck(t *testing.T) {
 	if code, out, _ := call(t, sf, "kickoff", "--check", "work/plans/t.md"); code != exitFail || out != want {
 		t.Fatalf("misses: %d\n got %q\nwant %q", code, out, want)
 	}
-	// F38: the Commit prefix: line exit reads, not one inline in prose.
+	// The Commit prefix: line exit reads, not one inline in prose.
 	write(t, filepath.Join(sf, "work", "plans", "t.md"), strings.Replace(planFixture, "Commit prefix: `TT", "- Name: x, Commit prefix: `TT", 1), 0o644)
 	if code, out, _ := call(t, sf, "kickoff", "--check", "work/plans/t.md"); code != exitFail || out != "FAIL doc prefix: no Commit prefix: line, which taco exit reads: write `Commit prefix: <NAME>` on a line of its own\n" {
-		t.Fatalf("F38: %d %q", code, out)
+		t.Fatalf("an inline prefix: %d %q", code, out)
 	}
 }
 
-// F88, F73: the check reads the forms a model writes, and refuses before a
+// The check reads the forms a model writes, and refuses before a
 // session starts what spawn, exit and record would refuse after.
 func TestKickoffForms(t *testing.T) {
 	isolate(t)
@@ -136,7 +136,7 @@ func TestExitPrefix(t *testing.T) {
 	}
 }
 
-// C47, C77, P37: the short kickoff, then the block verbatim.
+// The short kickoff, then the block verbatim.
 func TestKickoffRender(t *testing.T) {
 	isolate(t)
 	sf := planProject(t, planFixture)
@@ -145,18 +145,19 @@ func TestKickoffRender(t *testing.T) {
 	code, out, _ := call(t, sf, "kickoff", "P.3")
 	want := "You are a `/implement` session for P.3 of work/plans/t.md, in " + sf + " (main); a coordinator session named t-executive-r0 directs it.\n" +
 		"Plan first: your plan file's first line is `Step: P.3`; build nothing until the plan is approved.\n" +
-		"Commit `TT P.3: …` by name and push; tick no evidence line; run the full board after your last commit and quote its result line; do not start the next unit.\n" +
+		"Commit `TT P.3: …` by name and push; tick no evidence line; quote the full board's result line on your last commit (`taco commit`'s board line stands while the tree is unchanged since it; else run the board); do not start the next unit.\n" +
 		"Review base abc1234: this unit is a review point.\n" +
+		"Your scratch place is work/scratch/: notes and throwaway files go there, never in a tracked path.\n" +
 		"Your final message is only the readiness YAML of .claude/skills/settle/references/readiness-report.md.\n\n" +
 		"#### P.3 Third (review point)\nTier: smartest · Entry: P.2 ticked.\n```\nWrites: c.md\nDone: z.\n```\n"
 	if code != exitOK || out != want {
 		t.Fatalf("P.3: %d\n got %q\nwant %q", code, out, want)
 	}
-	// F106: a child on its own harness has no readiness-report.md: the keys.
+	// A child on its own harness has no readiness-report.md: the keys.
 	kid := t.TempDir()
 	_, out, _ = call(t, sf, "kickoff", "P.3", "work/plans/t.md", "--cwd", kid)
 	if !strings.Contains(out, "\nYour final message is only the readiness YAML, its top-level keys these seven and no other, each left out with nothing to say: verdict (GREEN | LOCAL FIX | PARENT REQUIRED | EXTERNAL BLOCK | UNASSESSED), checks (each command run and its result line), resolved (corrections, widenings, commit shas), blocked_on, deferred, unassessed, next (required off GREEN).\n") || strings.Contains(out, "readiness-report.md") {
-		t.Errorf("F106: a child's kickoff names the keys: %q", out)
+		t.Errorf("a child's kickoff names the keys: %q", out)
 	}
 	_, out, _ = call(t, sf, "kickoff", "P.2", "work/plans/t.md", "--worktree")
 	if !strings.Contains(out, "\nCommit `TT P.2: …` by name on your unit branch;") || !strings.Contains(out, "\nThis unit is not a review point") || strings.Contains(out, "Plan first") {

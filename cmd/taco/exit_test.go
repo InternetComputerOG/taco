@@ -46,6 +46,21 @@ func logRun(t *testing.T, d, tree, extra string) {
 	write(t, filepath.Join(d, "work", "scratch", "verify.log"), "=== taco verify run 20260101T000000Z-1-"+tree[:12]+" ===\n"+extra, 0o644)
 }
 
+// wipBranch makes branch name in d one commit past HEAD that adds wip.txt:
+// a merge of it into main would change main, so it is stray work.
+func wipBranch(t *testing.T, d, name string) {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "wip")
+	write(t, f, name+"\n", 0o644)
+	blob := gitT(t, d, "hash-object", "-w", f)
+	t.Setenv("GIT_INDEX_FILE", f+".index")
+	gitT(t, d, "read-tree", "HEAD")
+	gitT(t, d, "update-index", "--add", "--cacheinfo", "100644,"+blob+",wip.txt")
+	tree := gitT(t, d, "write-tree")
+	os.Unsetenv("GIT_INDEX_FILE")
+	gitT(t, d, "branch", "-q", name, gitT(t, d, "commit-tree", "-p", "HEAD", "-m", "wip", tree))
+}
+
 func boardRan(d string) bool {
 	_, err := os.Stat(filepath.Join(d, "work", "scratch", "board-ran"))
 	os.Remove(filepath.Join(d, "work", "scratch", "board-ran"))
@@ -74,12 +89,15 @@ func TestExitChecks(t *testing.T) {
 			t.Errorf("%v: code %d, out %q", args, code, out)
 		}
 	}
-	// TO H.1: a mixed-case prefix passes the prefix check and reaches the subject.
-	if code, out := ex("P155r3", "U.1", "work/plans/doc.md"); code != exitFail || !strings.Contains(out, `not "P155r3 U.1: …"`) {
-		t.Errorf("P155r3: %d %q", code, out)
+	// A mixed-case prefix, and a child's lower-case one, pass the prefix
+	// check: no usage error (no commit of theirs, so nothing to FAIL).
+	for _, p := range []string{"P155r3", "pipeline"} {
+		if code, out := ex(p, "U.1", "work/plans/doc.md"); code == exitUsage {
+			t.Errorf("%s: %d %q", p, code, out)
+		}
 	}
-	code, out := ex("pipeline", "U.1", "work/plans/doc.md")
-	exitOut(t, "a child's lower-case prefix fails the subject, no usage error", code, out, "FAIL subject:")
+	var code int
+	var out string
 
 	// The audit's 13 "board predates the commit" cases: the run was made before
 	// the commit, on the tree the commit recorded. It passes, running nothing.
@@ -125,18 +143,21 @@ func TestExitChecks(t *testing.T) {
 	exitOut(t, "level", code, out, "FAIL level: main...origin/main is 1 0")
 	gitT(t, d, "reset", "-q", "--hard", "origin/main")
 
-	gitT(t, d, "branch", "-q", "feature")
+	wipBranch(t, d, "feature")
 	code, out = ex("T", "U.1", "work/plans/doc.md")
-	exitOut(t, "branches", code, out, "FAIL branches: stray: feature")
+	exitOut(t, "branches", code, out, "FAIL branches: stray: feature (merge it into main, or drop it: git -C "+d+" branch -D feature)")
 	gitT(t, d, "branch", "-q", "-D", "feature")
 
 	loop := filepath.Join(t.TempDir(), "loop")
 	gitT(t, d, "worktree", "add", "-q", "-b", "run/x", loop)
+	write(t, filepath.Join(loop, "x.txt"), "x\n", 0o644)
+	gitT(t, loop, "add", "x.txt")
+	gitT(t, loop, "commit", "-q", "-m", "x")
 	gitT(t, d, "push", "-q", "origin", "run/x")
 	if code, out = ex("T", "U.1", "work/plans/doc.md"); code != exitOK {
 		t.Errorf("beside a live loop's run/x worktree: %d %q", code, out)
 	}
-	gitT(t, d, "branch", "-q", "run/y")
+	wipBranch(t, d, "run/y")
 	code, out = ex("T", "U.1", "work/plans/doc.md")
 	exitOut(t, "a run/ branch no worktree holds", code, out, "stray: run/y")
 	gitT(t, d, "branch", "-q", "-D", "run/y")
@@ -146,8 +167,10 @@ func TestExitChecks(t *testing.T) {
 	gitT(t, d, "branch", "-q", "-D", "run/x")
 	gitT(t, d, "push", "-q", "origin", "--delete", "run/x")
 
-	code, out = ex("T", "U.2", "work/plans/doc.md")
-	exitOut(t, "subject", code, out, "FAIL subject:")
+	// A unit with no commit and clean Writes: paths passes (V137).
+	if code, out = ex("T", "U.2", "work/plans/doc.md"); code != exitOK {
+		t.Errorf("no commit, clean Writes:: %d %q", code, out)
+	}
 
 	// scope (D7): the files beyond Writes: are listed, never counted; README
 	// names README.md; the doc is the record.
@@ -235,8 +258,8 @@ func TestExitWalk(t *testing.T) {
 	gitT(t, d, "branch", "-q", "-D", "side")
 	gitT(t, d, "push", "-q", "origin", "main")
 	code, out, _ := call(t, d, "exit", "T", "U.2", "work/plans/doc.md")
-	if code != exitOK || !strings.Contains(out, "files=src/s.txt\n") {
-		t.Errorf("a merge's files are its diff against its first parent: %d %q", code, out)
+	if code != exitOK || !strings.Contains(out, "files=\n") {
+		t.Errorf("a clean merge brings files but changes none against both parents: %d %q", code, out)
 	}
 	if _, out, _ = call(t, d, "exit", "T", "U.1", "work/plans/doc.md"); !strings.Contains(out, "files=src/a.txt\n") {
 		t.Errorf("a body line names no commit: %q", out)
@@ -266,16 +289,16 @@ func TestExitEnd(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s, "live", "t-u-1")); err != nil {
 		t.Fatal("a failed check ended the session")
 	}
-	write(t, filepath.Join(s, "dialog"), "", 0o644)
+	write(t, filepath.Join(s, "close-fail"), "", 0o644)
 	code, out, _ = call(t, d, "exit", "T", "U.1", "work/plans/doc.md", "--end", "t-u-1", "w1:p3")
-	exitOut(t, "end at a dialog", code, out, "Background work is running")
+	exitOut(t, "a failed end", code, out, "FAIL pane-close")
 	if !strings.Contains(out, "end failed; nothing deleted") {
-		t.Errorf("end at a dialog: %q", out)
+		t.Errorf("a failed end: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(d, "work", "scratch", "kickoff-U.1.md")); err != nil {
 		t.Fatal("deleted the kickoff after a failed end")
 	}
-	os.Remove(filepath.Join(s, "dialog"))
+	os.Remove(filepath.Join(s, "close-fail"))
 	code, out, _ = call(t, d, "exit", "T", "U.1", "work/plans/doc.md", "--end", "t-u-1", "w1:p3")
 	closed, _ := os.ReadFile(filepath.Join(s, "closed"))
 	if code != exitOK || !strings.HasSuffix(out, "OK exit U.1 ended=t-u-1\n") || string(closed) != "w1:p3\n" {
@@ -288,7 +311,7 @@ func TestExitEnd(t *testing.T) {
 	}
 	// A child on its own harness: the kickoffs go from its declared dir.
 	p := t.TempDir()
-	write(t, filepath.Join(p, projectJSON), `{"prefix": "t", "children": {"ec": "`+d+`"}, "child_harness": {"ec": {"entry": "/ready", "kickoff_dir": ".cursor/plans"}}}`, 0o644)
+	write(t, filepath.Join(p, projectJSON), `{"prefix": "t", "children": {"ec": "`+d+`"}, "child_harness": {"ec": {"entry": "/ready", "kickoff_dir": ".cursor/plans", "board": "true"}}}`, 0o644)
 	gitT(t, p, "init", "-q", "-b", "main")
 	gitT(t, p, "add", "-A")
 	gitT(t, p, "commit", "-q", "-m", "base")
@@ -308,9 +331,10 @@ func TestExitEnd(t *testing.T) {
 	}
 }
 
-// TO H.3 (F8): a child on its own harness, with no project.json, is boarded
-// by the root's last full run, never by a taco verify run in it; a TACO
-// child still boards itself.
+// A child on its own harness, with no project.json, is boarded by the
+// child_harness.<n>.board its coordinating root names, run at its root and
+// logged under its tree key in its own board log; the coordinating root's
+// runs say nothing of it. A TACO child still boards itself.
 func TestExitChildHarness(t *testing.T) {
 	d := exitFix(t)
 	gitT(t, d, "rm", "-q", filepath.FromSlash(projectJSON))
@@ -318,28 +342,33 @@ func TestExitChildHarness(t *testing.T) {
 	gitT(t, d, "push", "-q", "origin", "main")
 	p := t.TempDir()
 	pj := filepath.Join(p, projectJSON)
-	write(t, pj, `{"prefix": "t", "children": {"ec": "`+d+`"}, "child_harness": {"ec": {"entry": "/ready", "kickoff_dir": ".cursor/plans"}}}`, 0o644)
+	write(t, pj, `{"prefix": "t", "children": {"ec": "`+d+`"}, "child_harness": {"ec": {"entry": "/ready", "kickoff_dir": ".cursor/plans", "board": "sh board.sh"}}}`, 0o644)
 	write(t, filepath.Join(p, "work", "plans", "doc.md"), "#### U.1 x\nWrites: src/ .claude/\n", 0o644)
-	rlog := filepath.Join(p, "work", "scratch", "verify.log")
+	// The coordinating root's last run is green and older than the commit.
+	write(t, filepath.Join(p, "work", "scratch", "verify.log"), "=== taco verify run 20000101T000000Z-1-0123456789ab ===\n=== stage harness (exit 0) ===\n", 0o644)
 	ex := func() (int, string) {
 		code, out, _ := call(t, p, "exit", "T", "U.1", "work/plans/doc.md", "--root", d)
 		return code, out
 	}
-	write(t, rlog, "=== taco verify run 29991231T000000Z-1-0123456789ab ===\n=== stage harness (exit 0) ===\n", 0o644)
+	if code, out := ex(); code != exitOK || !boardRan(d) {
+		t.Errorf("the child's own board, run at its root: %d %q", code, out)
+	}
+	if loggedRun(d, treeKey(d)[:12]) == "" {
+		t.Error("the child's run is not logged under its tree key in its own work/scratch/verify.log")
+	}
 	if code, out := ex(); code != exitOK || boardRan(d) {
-		t.Errorf("a root green run newer than the commit: %d %q", code, out)
+		t.Errorf("a second exit reads the logged run: %d %q", code, out)
 	}
-	write(t, rlog, "=== taco verify run 20000101T000000Z-1-0123456789ab ===\n=== stage harness (exit 0) ===\n", 0o644)
+	write(t, filepath.Join(d, "src", "b.txt"), "b\n", 0o644)
+	gitT(t, d, "add", "src/b.txt")
+	gitT(t, d, "commit", "-q", "-m", "T U.1: more")
+	gitT(t, d, "push", "-q", "origin", "main")
+	write(t, filepath.Join(d, "work", "scratch", "board-red"), "", 0o644)
 	code, out := ex()
-	exitOut(t, "an older root run", code, out, "FAIL board: the root's run 20000101T000000Z-1-0123456789ab is older than the unit's commit")
-	write(t, rlog, "=== taco verify run 29991231T000000Z-1-0123456789ab ===\n=== stage harness (exit 1) ===\n", 0o644)
-	code, out = ex()
-	exitOut(t, "a red root run", code, out, "FAIL board: the root's run 29991231T000000Z-1-0123456789ab is red")
-	if boardRan(d) {
-		t.Error("ran a board in the child")
-	}
+	exitOut(t, "the child's board red", code, out, "FAIL board: no green run on the tree as it stands in the board log, and the board run now is red")
+	os.Remove(filepath.Join(d, "work", "scratch", "board-red"))
 	// A TACO child (no child_harness) boards itself: its own run, here run now.
-	gitT(t, d, "revert", "--no-commit", "HEAD")
+	gitT(t, d, "revert", "--no-commit", "HEAD~1")
 	gitT(t, d, "commit", "-q", "-m", "T U.1: project.json back")
 	gitT(t, d, "push", "-q", "origin", "main")
 	write(t, pj, `{"prefix": "t", "children": {"ec": "`+d+`"}}`, 0o644)
@@ -603,7 +632,7 @@ func TestExitEndRecord(t *testing.T) {
 	sf := runtimeSettings(&env{getenv: os.Getenv}, coordSID)
 	write(t, sf, "{}", 0o600)
 	code, out, _ := call(t, d, "exit", "U.1", "--end", "--record")
-	if code != exitOK || !strings.Contains(out, "OK end t-u-1 pane=w1:p3\n") || !strings.Contains(out, "OK exit U.1 ended=t-u-1\n") || !strings.HasSuffix(out, " next=U.2\n") || !strings.Contains(out, "OK record U.1 commit=") {
+	if code != exitOK || !strings.Contains(out, "OK end t-u-1 pane=w1:p3\n") || !strings.Contains(out, "OK exit U.1 ended=t-u-1\n") || !strings.HasSuffix(out, " next=U.2 · taco log U.1\n") || !strings.Contains(out, "OK record U.1 commit=") {
 		t.Fatalf("exit --end --record: %d %q", code, out)
 	}
 	for _, f := range []string{sf, filepath.Join(d, "work", "scratch", "kickoff-U.1.md"), filepath.Join(d, "work", "scratch", "baseline-U.1.txt")} {
@@ -618,8 +647,8 @@ func TestExitEndRecord(t *testing.T) {
 	if gitT(t, d, "rev-parse", "HEAD") != gitT(t, d, "rev-parse", "origin/main") || !strings.HasPrefix(gitT(t, d, "log", "-1", "--format=%s"), "Step log: U.1 done at ") {
 		t.Errorf("the doc's commit pushed: %s", gitT(t, d, "log", "-1", "--format=%s"))
 	}
-	if n := gitT(t, d, "show", "--name-only", "--format=", "HEAD"); n != "work/plans/coord.md" {
-		t.Errorf("the commit holds the doc alone (no ledger): %q", n)
+	if n := gitT(t, d, "show", "--name-only", "--format=", "HEAD"); n != "work/plans/coord.md\nwork/plans/coord.records.jsonl" {
+		t.Errorf("the commit holds the doc and its records file alone (no ledger): %q", n)
 	}
 }
 
@@ -652,5 +681,32 @@ func TestExitOldHeader(t *testing.T) {
 	write(t, ef, "{}", 0o600)
 	if code, out, _ := call(t, d, "end", "t-executive-r0", "w1:p5"); code != exitOK || exists(ef) {
 		t.Errorf("taco end: %d %q, file left %v", code, out, exists(ef))
+	}
+}
+
+// V166: the review check counts the verifier's last SubagentStop since the
+// unit's start: not an interim stop the same agent starts again after, nor
+// one before the unit started.
+func TestReviewerRanLastStop(t *testing.T) {
+	isolate(t)
+	e := &env{getenv: os.Getenv}
+	rec := func(at, ev, aid string) string {
+		return `{"t":"` + at + `","aid":"` + aid + `","atype":"verifier","event":"` + ev + `","hook":"log","kind":"event"}` + "\n"
+	}
+	for _, c := range []struct {
+		name, log, since string
+		want             bool
+	}{
+		{"interim stop, started again", rec("2026-01-01T03:00:00.000Z", "SubagentStart", "v1") + rec("2026-01-01T03:09:20.000Z", "SubagentStop", "v1") + rec("2026-01-01T03:13:47.000Z", "SubagentStart", "v1"), "", false},
+		{"its report after", rec("2026-01-01T03:00:00.000Z", "SubagentStart", "v1") + rec("2026-01-01T03:09:20.000Z", "SubagentStop", "v1") + rec("2026-01-01T03:13:47.000Z", "SubagentStart", "v1") + rec("2026-01-01T03:15:46.000Z", "SubagentStop", "v1"), "", true},
+		{"another verifier started after", rec("2026-01-01T03:09:20.000Z", "SubagentStop", "v1") + rec("2026-01-01T03:13:47.000Z", "SubagentStart", "v2"), "", true},
+		{"before the unit's start", rec("2026-01-01T03:09:20.000Z", "SubagentStop", "v1"), "2026-01-01T03:10:00Z", false},
+		{"the start's own second", rec("2026-01-01T03:10:00.500Z", "SubagentStop", "v1"), "2026-01-01T03:10:00Z", true},
+	} {
+		sid := "41111111-2222-4333-8444-555555555555"
+		write(t, logPath(e, "proj", sid), c.log, 0o644)
+		if got := reviewerRan(e, "proj", sid, c.since); got != c.want {
+			t.Errorf("%s: reviewerRan %v, want %v", c.name, got, c.want)
+		}
 	}
 }

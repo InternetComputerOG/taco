@@ -1,0 +1,1 @@
+{"event":"PermissionRequest","f":{"suggestions":0},"hook":"log","kind":"event","n":{"permission_suggestions":2,"tool_input":149},"root":"/home/user/Work/proj-a-workspace/c-caplink/proj-a","sid":"00000000-0000-4000-8000-000000000001","t":"2026-11-30T14:12:49.090Z","text":"env -C /home/user/Work/proj-a-workspace/c-caplink/capture git status --short","tool":"Bash","v":1}

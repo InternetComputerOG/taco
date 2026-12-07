@@ -68,7 +68,7 @@ func TestEmptiedClaim(t *testing.T) {
 	wantFinding(t, root, "bb.one: no claim")
 }
 
-// UT-I11: decisions.md is history.
+// decisions.md is history.
 func TestDecisionsAsHistory(t *testing.T) {
 	root := gateTree(t)
 	edit(t, root, "docs/b.md", "\n## 2. Two\n<!-- span id=bb.two claim=\"Two.\" areas=— n=— load=\"x\" skip=\"y\" -->\nText.\n", "")
@@ -84,7 +84,7 @@ func TestDecisionsAsHistory(t *testing.T) {
 	wantFinding(t, root, "CLAUDE.md:6: cites retired id bb.two")
 }
 
-// UT-I12: both invariant cases.
+// Both invariant cases.
 func TestInvariantNames(t *testing.T) {
 	root := gateTree(t)
 	edit(t, root, "docs/b.md", `n="Probe rule"`, `n="Probe rlue"`)
@@ -92,7 +92,7 @@ func TestInvariantNames(t *testing.T) {
 	wantFinding(t, root, "CLAUDE.md:1: invariant `Probe rule` is served by no span's n=")
 }
 
-// F4: a project's form, `<span id>#<name>` on the Invariants line itself.
+// A project's form, `<span id>#<name>` on the Invariants line itself.
 func TestInvariantNamesInline(t *testing.T) {
 	root := gateTree(t)
 	edit(t, root, "CLAUDE.md", "Invariants:\n- **Probe rule.** A rule.\n", "Invariants: `bb.one#Probe rule` (each statement).\n")
@@ -132,7 +132,7 @@ func TestDanglingCitationAndOrdinal(t *testing.T) {
 	wantFinding(t, root, "section ordinal §9 resolves to no heading")
 }
 
-// I103: a dangling mirror is one finding, under Mirror currency.
+// A dangling mirror is one finding, under Mirror currency.
 func TestDanglingMirrorOnce(t *testing.T) {
 	root := gateTree(t)
 	edit(t, root, "docs/b.md", `n=— load="x" skip="y" -->`, `n=— load="x" skip="y" mirrors=bb.gone -->`)
@@ -143,7 +143,7 @@ func TestDanglingMirrorOnce(t *testing.T) {
 	}
 }
 
-// I107: defers and glossary are optional; I111: protected is not checked.
+// Defers and glossary are optional; protected is not checked.
 func TestHeadFields(t *testing.T) {
 	root := gateTree(t)
 	edit(t, root, "docs/b.md", "wins=b ", `wins=b protected="Nothing here" `)

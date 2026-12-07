@@ -40,9 +40,9 @@ signed-off doc's authorizations still govern execution.
 6. **Protect work, not ceremony.** Keep the invariants `CLAUDE.md` lists,
    input validation, data-loss prevention and the developer's authorization;
    drop bookkeeping that protects nothing.
-7. **Prove both the refusal and the sanctioned path.** A guard that blocks the
-   legal repair, or a check that passes with its input absent, is defective. A
-   deny names the route that works.
+7. **Prove both the refusal and the sanctioned path.** A hook (the Stop gate,
+   §7) or a command that blocks the legal repair, or a check that passes with
+   its input absent, is defective. A refusal names the route that works.
 
 ## 3. Readiness verdicts
 
@@ -87,7 +87,7 @@ is written.
 |---|---|---|---|
 | `CLAUDE.md` between `<!-- harness:begin` and `<!-- harness:end -->` | the harness block: ladder, rules, start, verify | harness | `taco init`; `taco update` |
 | `CLAUDE.md` outside the markers | CORE PROJECT STATUS, Look up, Decisions, Invariants, Deploy | project | the developer, or a unit the doc names |
-| `.claude/project.json` | each key, its reader (`taco check` checks every shape): `prefix` (herdr names, unique among live projects; the executive, architect, `taco spawn`); `taco` (the pinned CLI version; `taco` dispatch); `stages` (`taco verify`, §6); `corpus` (object: `taco verify`'s corpus stage, §6; string: the corpus link); `sessions` (`taco session`, §9); `no_progress_hours` (`taco wait`'s STALL); `refresh_units` (the cleared units that bring a review and refresh, absent 20, 0 off; `taco record`, `taco wait`, `taco status`); `secret_loads`, `secret_hints`, `secret_keep` (`taco hook guard-shell`, §7); `generated` (`taco hook guard-writes`); `children` (`taco hook guard-writes`, `taco spawn`'s grant); `child_harness` (`taco spawn`, `taco exit`); `build_order` (`taco next --run`, `taco wait`, `taco start-loop`; `ends.md` §4, `loops.md`, §15); `reviewers` (`/implement` §6). All but `prefix`, `stages` and `sessions` are optional | project | `taco init` when absent, and to add a missing `sessions` or `taco`; then the project |
+| `.claude/project.json` | each key, its reader (`taco check` checks every shape): `prefix` (herdr names, unique among live projects; the executive, architect, `taco spawn`); `taco` (the pinned CLI version; `taco` dispatch); `stages` (`taco verify`, §6); `corpus` (object: `taco verify`'s corpus stage, §6; string: the corpus link); `sessions` (`taco session`, §9); `no_progress_hours` (`taco wait`'s STALL); `long_unit` (`{"ctx": <tokens>, "hours": <h>}`, LONG's lines, absent 200000 and 3, 0 off; `taco wait`); `new_unit_default` (bool, absent true: the new-unit default in the act texts of LONG, VERDICT and IDLE; `taco wait`); `refresh_units` (the cleared units that bring a review and refresh, absent 20, 0 off; `taco record`, `taco wait`, `taco status`); `refresh_context` (the executive's context in tokens that brings one, absent 200000, 0 off; `taco wait`); `children` (`taco spawn`'s grant); `child_harness` (each child on its own harness: `entry`, `kickoff_dir` and `board`, the command run at its root that boards it; `taco spawn`, `taco verify --root`, `taco exit`, the Stop gate, `taco commit`); `build_order` (`taco next --run`, `taco wait`, `taco start-loop`; `ends.md` §4, `loops.md`, §15); `reviewers` (`/implement` §6). All but `prefix`, `stages` and `sessions` are optional | project | `taco init` when absent, and to add a missing `sessions` or `taco`; then the project |
 | `.claude/settings.json` | permissions (allow, any secret denies), hook bindings, `plansDirectory` (`work/scratch/plans`), memory/MCP/plugin flags | both: the harness keys and entries, plus each entry the project added (a hook entry kept after the payload's under its event) | `taco init` merges; the project adds entries |
 | `.claude/harness-manifest.json` | the harness files, the `settings.json` allow, deny and hook entries and the `defaultMode` (when the payload had one; the payload has none) the last install wrote, each file's installed payload blob (`hashes`), and the update's `pending` paths | harness, generated | `taco init`; `taco update` |
 | `.claude/customizations.md` | the user's log of their harness edits: one entry per file or `CLAUDE.md` block, what changed and why; `taco update`'s session merges by it | project, optional | the session that edits a harness file (`.claude/rules/harness.md`); never `taco init` or `taco update` |
@@ -98,14 +98,15 @@ is written.
 | `.claude/scripts/` | any script the project adds (the payload ships none: the board and checks are `taco verify` and `taco check`) | project | the project |
 | `.claude/harness-spec.md` | this document | harness | `taco init` |
 | `work/ledger.md`, `work/plans/<name>-implementation.md`, the optional build order | durable work records (§5) | project | the executive and architect |
+| a doc's records file, `<doc base>.records.jsonl` beside it | one line per recorded unit (§5) | project | `taco record` alone |
 | `work/scratch/` | run state (§5) | gitignored | its listed writer |
-| the files `settings.json` denies to Read | secret values | gitignored, never read (§7) | the developer |
+| the files `settings.json` denies to Read | secret values | gitignored; Claude Code's own deny refuses the file tools (§7) | the developer |
 | `.claude/settings.local.json` | per-machine settings | gitignored: `taco init` writes its `.gitignore` line, whether or not the file exists yet, where nothing else ignores it (the client's global excludes, where it wrote them) | the client |
 | `CLAUDE.local.md` | — | must not exist | — |
 | `.mcp.json` | the project's own MCP servers (§9 says when one loads) | the project | the project |
 
 Generated files are repaired through their generator, never by hand; the
-write guard refuses the hand edit (§7). Work records live in `work/`, not
+board's checks find a hand edit (the spec lock by `taco corpus --check`). Work records live in `work/`, not
 `.claude/`, because the client raises an extra approval for each `.claude/`
 edit.
 
@@ -116,7 +117,13 @@ edit.
   deleted once its live state is recorded.
 - `work/plans/<name>-implementation.md` is a run's doc: intent, steps,
   registers and the append-only step log, which is the executive's context
-  store.
+  store: its judged calls and one short done line per unit.
+- Beside each doc, its records file (the doc's path with
+  `-implementation.md`, else `.md`, cut, then `.records.jsonl`; tracked,
+  written by `taco record` alone): one JSON line per record holding the
+  unit, its commits, board run, evidence, its findings with their route and
+  the readiness YAML whole. `taco log <unit>` and `taco findings [<unit>]`
+  print it; no session parses the doc for what a unit proved.
 - The build order (`.claude/project.json` `build_order`, absent
   is none; the roadmap and versioned build orders, §15), optional and never installed, holds one row per run
   for a project that chains runs, its Runs table read by header name (`ends.md` §4).
@@ -127,7 +134,8 @@ edit.
   an open review's architect included, with its log cursor, one `loop` line per live loop), which no session
   reads or edits: `taco spawn`, `exit`, `record` and `wait` write it, and
   `taco status` prints it. Beside it, each a unit's until its clear:
-  `kickoff-<unit>.md`, `baseline-<unit>.txt` and `yaml-<unit>.md`; a
+  `kickoff-<unit>.md`, `baseline-<unit>.txt` and `yaml-<unit>.md` (removed
+  once recorded; the records file keeps the YAML); a
   replaced executive's or review architect's `last-<name>.txt`; an open
   review's `event-review.md`; plan-mode plan files in
   `plans/` (the payload's and `taco spawn`'s `plansDirectory`); a loop's `asks/` and
@@ -160,7 +168,8 @@ depends on a compaction event being delivered.
   checkout it is unset.
 
 Statuses are OK, FAIL, SKIP and NOTRUN; SKIP is never OK. Exits: 0 green, 1
-red, 2 usage, 75 another run holds the lock. `harness` always runs, and
+red, 2 usage, 3 a SKIP and no FAIL (not green), 75 another run holds the lock
+or every machine board slot. `harness` always runs, and
 `corpus` with the module, whatever the other's result. `--fast` runs those
 and the project stages marked `"fast": true`, so a project's own corpus check
 gates the Stop. One run at a time under
@@ -186,16 +195,15 @@ record-decision and annotate-doc skills; the spec-reviewer agent; the
 docs-authoring rule; and seeds for the corpus under docs/. Its tools are
 `taco corpus` (writes the lock; `--check` runs the lock, citations and
 gates and writes nothing) and `taco describe`. `taco verify` runs the
-`corpus` stage wherever `.claude/project.json` has a `corpus` object; by the
-same key the write guard routes the spec lock to `taco corpus`. The core
+`corpus` stage wherever `.claude/project.json` has a `corpus` object, whose
+`taco corpus --check` finds a hand edit of the spec lock. The core
 cites no module path, so routes into the module reach a session only through
 `CLAUDE.md`'s Look up and Decisions lines and the module's own skills.
 `taco init` installs the module with `--corpus` and refreshes it only where
 the manifest lists its record-decision skill; any other
 corpus, even at the module's paths, is the project's own and is never
 installed over. A project's own corpus plugs in by declaration in
-project-owned files: its checks as project stages marked `"fast": true`, its
-generated files under `generated`, and its skills, agents and scripts beside
+project-owned files: its checks as project stages marked `"fast": true`, and its skills, agents and scripts beside
 the harness's (§10 skips what the manifest does not list).
 
 **The corpus link**: where `.claude/project.json`'s `corpus` is a string (a
@@ -214,22 +222,35 @@ no marker pair and no `sessions` (the rest of §10 runs), so the board is
 
 ## 7. Hooks and the binding matrix
 
-Every hook is `taco hook <name>` and reads stdin once. A guard prints
-nothing to allow and one deny object to refuse, exiting 0; a guard that
-cannot decide (a malformed or targetless payload, an unparseable
-`settings.json`) denies, and it exits 2 only if the deny itself cannot be
-written. `stop-gate` always prints one object and exits 0. `settings.json`
-binds each as `taco hook <name>`; a PreToolUse guard ends `|| exit 2`, so a
-missing or crashed guard blocks. `taco hook log` is bound async, with no
-matcher, to every event but two: SessionStart, Setup, InstructionsLoaded,
-UserPromptSubmit, UserPromptExpansion, PreToolUse, PermissionRequest,
-PermissionDenied, PostToolUse, PostToolUseFailure, PostToolBatch,
-Notification, MessageDisplay, SubagentStart, SubagentStop, TaskCreated,
-TaskCompleted, TeammateIdle, Stop, StopFailure, ConfigChange, CwdChanged,
-DirectoryAdded, WorktreeRemove, PreCompact, PostCompact, PreModelSwitch,
-PostModelSwitch, Elicitation, ElicitationResult and SessionEnd, whose entry
+Every hook is `taco hook <name>` and reads stdin once. The payload binds
+four: `stop-gate` on Stop, `baseline` on SessionStart, `permit` and `log`; TACO
+refuses no shell command and no file write on its own account, so Claude
+Code's permissions and its auto-mode classifier are the only per-call
+boundary. The retired `guard-shell` and `guard-writes` stay as names that
+print nothing and exit 0, so a project not yet updated is never blocked;
+`taco check` fails a binding to either, and `taco update` removes it.
+`stop-gate` always prints one object and exits 0. `permit` is
+bound sync on PermissionRequest, timeout 5, beside its `log`, ending
+`|| exit 0` (exit 2 there denies): it prints the allow object or nothing,
+never a deny, so a malformed payload, an error, a crash or a timeout leaves
+the dialog. `settings.json`
+binds each as `taco hook <name>`; a project's own PreToolUse hook ends
+`|| exit 2`, so a missing or crashed hook blocks. `taco hook log` is bound async, with no
+matcher, to each event something reads (the wait, the exit, the token count,
+compare.py, or a main-session event the wait takes as the session acting;
+SubagentStart because the exit's review check takes a verifier's restart as
+voiding its earlier stop):
+SessionStart, UserPromptSubmit, UserPromptExpansion, PreToolUse,
+PermissionRequest, PermissionDenied, PostToolUse, PostToolUseFailure,
+PostToolBatch (a subagent's only: the main session's writes no record),
+Notification, SubagentStart, SubagentStop, Stop, StopFailure, ConfigChange, PreCompact,
+PostCompact, PostModelSwitch and SessionEnd, whose entry
 adds `"timeout": 10` to raise SessionEnd's shared 1.5 s budget. It prints
-nothing and cannot block, so it has no `|| exit` suffix. Unbound:
+nothing and cannot block, so it has no `|| exit` suffix. Unbound because
+nothing reads them, though `taco check` still accepts a binding: Setup,
+InstructionsLoaded, MessageDisplay, TaskCreated, TaskCompleted,
+TeammateIdle, CwdChanged, DirectoryAdded, WorktreeRemove, PreModelSwitch,
+Elicitation and ElicitationResult. Unbound and refused:
 WorktreeCreate, because a bound command hook replaces Claude Code's own
 worktree creation and a `log` that prints no path would fail it; FileChanged,
 because it fires only for filenames its matcher names, and PostToolUse
@@ -237,51 +258,17 @@ already shows edits. `taco check` accepts exactly this set.
 
 | Hook | Event · matcher | Refuses | Sanctioned route its deny names |
 |---|---|---|---|
-| `guard-shell` | PreToolUse · `Bash` | force-push, read through Git's own options and after quote removal; a push holding a word the shell has still to expand; deleting `main` on a remote; a push naming `main` (or `--all`, `--mirror`) from a checkout not on `main`, read where it runs (the cwd, moved by `git -C`); a backtick inside double quotes; `git clean -f`; `rm` of the root, home, a bare glob or a whole tracked top-level tree (`git ls-tree -d HEAD`, plus `.claude`, `.git`, `work`); while `settings.json` denies a file to Read: any command reading a secret file, a recursive grep over the root or over a directory below it that holds a secret file (`find -L`, any case), `rg -u`, `git grep --no-index`; every command while `settings.json` is unparseable | push `main` normally, literally; off `main`, push this checkout's branch, and delete a branch by its own name; single quotes, an escaped backtick or a file; `git clean -n`; name the path; `test -e\|-f\|-s` or `git check-ignore\|ls-files\|status\|log` naming the file, its `*.example` sibling, or a load route `project.json` declares in `secret_loads`, and the project's own `secret_hints` and `secret_keep`; name directories below the secret or use `git grep` or `rg`; repair `settings.json` with the Edit tool |
-| `guard-writes` | PreToolUse · `Edit\|MultiEdit\|Write\|NotebookEdit` | writes outside the repo (the session scratchpad excepted, and each child `.claude/project.json` `children` lists, an entry at or above the root ignored); `node_modules/`; a secret file; the install manifest; the spec lock, while the corpus module is declared; a file matching a `generated` pattern of `.claude/project.json`; every write but `settings.json` while that file is unparseable | `work/scratch/`; `children` in `.claude/project.json`; the project's manifest; the secret's `.example` sibling; rerunning `taco init`; `taco corpus`, or the command `generated` names |
 | `stop-gate` | Stop; SessionStart as `baseline` (sync, `\|\| exit 0`, prints nothing) | a red stop (§8); `baseline` refuses nothing, it records the session's first tree | the finding, the Decisions route, or `taco stop` |
+| `permit` | PermissionRequest (sync, `\|\| exit 0`, timeout 5, no matcher) | nothing: it allows a unit session's dialog (its sid on an inventory line under a `doc=` header) only for an edit tool's path its block's `Writes:` names, a Read, Glob or Grep inside the unit's repos that is no secret, and the command on `CLAUDE.md`'s `Deploy:` line; everything else (ExitPlanMode, every other Bash, an unread block, a session that is not a unit's, any error) stays a dialog for the executive (units.md §1). It writes no allow rule, and its record's `decision` (`allow` or `pass`) tells the wait a decided request from an open one | the dialog |
 | `log` | every bound event above, async, no matcher | nothing; it writes one record per event | — |
 
 A project binds its own hook in the same form, on these events; `taco init`
 keeps its entry after the payload's, and `taco check` checks the binding
 but not the file, which the manifest does not list.
 
-**The secret boundary** is opt-in. The secret files are the `Read(…)` entries
-of `settings.json` `permissions.deny`, which deny Read and Edit to the file
-tools. The payload denies none (`deny: []`), so out of the box no guard
-refuses anything on secret grounds; a project adds a secret by adding its
-deny, and from the first one the whole boundary below holds. Both guards
-derive one name or pattern per entry, its last path component, so the shell
-and the file tools draw one line.
-`taco hook guard-shell` allowlists only the shell forms that ask about a secret
-without opening it: `test` and the git questions above, and the load routes
-a project declares. A recursive grep is refused over the root and over any
-directory below it that holds a secret file, a symlink followed, so a
-directory below the secret stays searchable. A load route is one extended
-regular expression in `.claude/project.json` `secret_loads`, for a whole
-command that hands a denied file to a process without printing it (`node
---env-file=…`, a secret upload); the payload declares none. The guard anchors
-it at both ends and tries it only on a one-line command of plain words
-(letters, digits, `_./:=-`, spaces), so no quote, substitution, redirect,
-pipe, `;`, `&`, glob, brace or `sh -c` payload rides along, and an
-environment prefix or a following word fails the match. The declaration is
-as trusted as the Read deny it relaxes: write each route so that it names no
-reader and no argument a secret could fill. The script a route runs and the
-environment it inherits are trusted as they stand: `taco hook guard-writes` refuses
-an edit under `node_modules/`, but a repo script stays editable, so a route
-names only scripts whose edits are reviewed. A `VAR=` assignment or `env`
-before a command changes what it runs, so neither a route nor a sanctioned
-question takes one. `herdr pane run` types after any input pending in the
-pane (measured), so while a declared route runs through it, a `herdr pane
-send-text` must end its text in a newline. A project names its own routes
-in `secret_hints` (a delete script, say) and the paths no session deletes in
-`secret_keep`, each with its reason; every secret deny names both, and an
-`rm` of a kept path, or of anything below it, is refused with its reason. It is a boundary
-against the ordinary ways a secret reaches a transcript, not a sandbox; the
-guard's comment in taco's `cmd/taco/hook.go` names what it does not recognise.
-
-A static deny never covers a path a hook routes (`node_modules`, out-of-root
-paths): the static layer rejects first, and its message names no route.
+A secret file is opt-in and Claude Code's own: a project's `Read(<file>)`
+deny in `settings.json` refuses the file tools, the payload denies none, and
+`taco check` fails a denied file the repo does not ignore.
 
 Project hooks take effect mid-session. A hook edit gates the editing
 session's own next tool call. Each hook's cases in taco's `go test` pipe a
@@ -362,15 +349,36 @@ attachment.
   prints that role's `--model <m> --effort <e> --permission-mode <mode>`,
   plus `--autocompact 300000` for the executive (every executive start, so a
   long run compacts late) and `--settings '{"outputStyle":"Concise"}'` for a
-  unit tier. A unit gets no window: it clears inside one, and a unit that
-  loses detail mid-build may build the wrong thing. The `CLAUDE.md` Start
+  unit tier, and `--autocompact <n>` for a unit tier whose entry sets
+  `"window": <n>` (whole tokens, at least 100000, Claude Code's least; `taco check` refuses it on the
+  executive and architect). A unit tier gets no window unless its entry sets
+  one: an experiment, measured at ship. The `CLAUDE.md` Start
   line and every `taco spawn` take that line.
+- A unit tier may run headless (`"headless": true`; absent true on `common` and `quick` in mode
+  `auto` (ship D.1), false elsewhere; `taco
+  check` refuses it on mode `plan`, which has no `ExitPlanMode` in print
+  mode, and on the executive and architect). `taco spawn` then types
+  `claude -p --output-format stream-json --verbose …  | tee -a
+  work/scratch/stream-<unit>.jsonl` into the unit's new tab by `herdr pane
+  run`, with the same flags, and writes the send-back beside it
+  (`stream-<unit>.sh`: the same flags with `--resume <sid>`, its prompt read
+  from `prompt-<unit>.md`). The hooks fire as in an interactive session.
+  `taco wait` reads such a unit from its taco log and that stream, never from
+  herdr's `agent_status` (`unknown` while `claude -p` runs): a turn's end is
+  its `Stop`, told once the run's `SessionEnd` follows (a live background
+  task keeps the process, and the wait, waiting); its act prompts by the
+  send-back in its pane (`units.md` §5); a request the client denied, named
+  in a `result` line's `permission_denials` after a logged
+  `PermissionRequest`, is `DENIED`, never `DIALOG`. herdr names no agent of
+  it, so the one lookup by name (`agentGet`) answers from its pane and log:
+  idle once its process has ended, gone with its pane.
 - The coordination is `taco`'s: `taco wait`, held in the executive's
   background, spawns each unit `taco next` names (`taco spawn`, its kickoff
   rendered by `taco kickoff` as the system prompt's tail; a resume's prompt
   names the file instead), reads each unit's
   taco log, clears a plain GREEN (`taco exit --end --record`: the checks, the
-  end, `taco record`'s tick, done line and push), starts loops, and exits
+  end, `taco record`'s tick, done line, records line and push; a GREEN with
+  `findings:` then wakes the executive as `FINDINGS`), starts loops, and exits
   only for an event a session must judge; a unit closes by `taco commit`;
   `taco status` prints the state. Flags are each command's
   `--help`; a refusal prints its reason. A unit whose mode is plan has its plan reviewed at `PLAN`
@@ -442,7 +450,7 @@ enforces these and also checks: skill and agent frontmatter (name, description,
 the `settings.json` flags, events, bindings and its `Bash(taco` allow;
 `CLAUDE.md`'s one marker pair, in order; `.claude/project.json`'s shape (its
 `sessions` included: the six roles and the optional `deploy`, each effort one `claude --effort`
-takes, each mode plan or auto (`deploy` also default)); the
+takes, each mode plan or auto, never default: a unit asks the developer by `taco stop needs-human`, and `taco update` sets a default to auto); the
 ignore rules (the secret files included); and that every repo path and
 slash-procedure cited by `CLAUDE.md`, a skill, a reference, a rule, an agent,
 a style or this file exists or is gitignored run state (in a reference
@@ -484,7 +492,7 @@ the wiring breaks.
 | Surface | Caller | Acceptance |
 |---|---|---|
 | `.claude/settings.json` | the client at session start and mid-session | `taco check` settings checks; taco's `go test` binding cases |
-| `.claude/project.json` | `taco verify`, `taco check`; `taco session` (`sessions`); `taco hook guard-writes` (`children`); the executive and architect (`prefix`, and `children` for a child unit) | `taco check` project checks; taco's `go test` |
+| `.claude/project.json` | `taco verify`, `taco check`; `taco session` (`sessions`); `taco spawn` (`children`); the executive and architect (`prefix`, and `children` for a child unit) | `taco check` project checks; taco's `go test` |
 | `.claude/harness-manifest.json` | `taco init` on a rerun and `taco update`, which remove what the payload dropped and read each file's install state from `hashes`; `taco update`, which refuses while `pending` is not empty | taco's `go test` |
 | `.claude/output-styles/architect.md` | `claude --settings` per `CLAUDE.md`; the executive's chain spawn (`ends.md` §4); `taco spawn refresh architect` | caps; the launch reports the style |
 | `.claude/output-styles/executive.md` | `taco spawn kick-off executive` and `refresh executive` (the review architect's hand-off) | caps; the launch reports the style |
@@ -551,8 +559,7 @@ names, the scope and the layout; the procedure is
   from `<base>`: `<repo>` and `<dir>` for `../<dir>` children,
   `<this ws>/<repo>` and `<ws>/<target>` for a `../../<ws>/<target>` child. So a relative `children` path in
   `.claude/project.json` resolves to the loop's own child worktree and never
-  to the conductor's child checkout, which every loop would share, with no
-  guard change. A loop's child entry is `../` steps then plain names, outside
+  to the conductor's child checkout, which every loop would share. A loop's child entry is `../` steps then plain names, outside
   the checkout and not nesting another's; an absolute one is refused, since
   it would name the conductor's checkout. `taco start-loop --paths` prints the
   layout, and `taco wait` and the teardown read it there.
@@ -562,13 +569,29 @@ names, the scope and the layout; the procedure is
   `--add-dir`, which would load the child's skills beside this harness's
   (`taco spawn`). A child whose installed harness is this one's runs native
   child units, and so does one with a `child_harness` entry, on its own
-  harness's entry and kickoff dir; any other (a repo this harness is being
-  installed into or upgrades) is written by units of the parent, which commit there by `git
-  -C` and pass a second `taco exit --root <child>`. A session whose checkout
-  binds no `taco hook log` (a child on its own harness) gets the payload's
-  log bindings alone, no guard or gate, in its `--settings` file, so the wait
-  and the exit read it as any unit's; its own files and hooks stay as they
-  are, and its kickoff names the readiness YAML's seven keys.
+  harness's entry and kickoff dir. **One root per unit:** a block's
+  `Session:` directory (this checkout or a `children` root; else the child
+  its `Writes:` lies wholly in, else this checkout) is where its session
+  runs, its `Writes:` and backticked paths resolve, and its board, Stop
+  gate, exit, taco log, plans and scratch place (`work/scratch/` there)
+  are read; `taco next` prints a child root as `cwd=`, and nobody types
+  `--root` for it. A child on its own harness is boarded by its
+  `child_harness.<n>.board`, run at its root (`taco verify --root
+  <child>`, and in process by exit, the gate and `taco commit`), logged in
+  its own `work/scratch/verify.log`, which spawn, `taco init` and `taco
+  update` keep ignored by the clone's own `info/exclude`; its session gets
+  the payload's log bindings and Stop gate in its `--settings` file
+  (`taco init` and `taco update` also merge the log bindings into its
+  `.claude/settings.local.json`, for a session started by hand), and
+  every taco command run there, having no `project.json`, runs the build
+  its coordinating project pins. Its own files and hooks stay as they
+  are, and its kickoff names the readiness YAML's seven keys. A unit
+  writing two repos runs at the one its board runs in; it commits the
+  other by `env -C <repo> taco commit`, its subject `<that repo's children
+  name> <unit>: …`, or, where nothing boards that repo (a repo this harness
+  is being installed into), by `git -C`, which `taco commit` names as it
+  refuses. `taco exit --root <R>` is kept only for a repo no unit runs
+  in.
 - A child sits **beside** the parent, or **outside** it with an in-tree
   symlink at its `children` path, never resolving below the root: a
   session's memory walk climbs every ancestor of its resolved cwd, so a
@@ -652,9 +675,7 @@ there is no default path, so a closed build order never looks live.
 the merge shows a breach), the cap of three, the merge order (child, parent,
 sync) and the reconcile scope. By boundary: the Stop gate per checkout and
 the board's lock per checkout (no stage here shares a port or server across
-checkouts); the push guard (§7), which refuses a push naming `main` from a
-checkout not on `main`, judged in the checkout the push runs in; the write
-guard, unchanged, whose relative `children` entry resolves from a loop's
+checkouts); and a relative `children` entry, which resolves from a loop's
 checkout to the loop's own child worktree and never to the conductor's
 (proved by taco's `go test` for `../<dir>` and `../../<ws>/<repo>`;
 `taco start-loop` refuses an absolute entry). By command: `taco
@@ -682,7 +703,7 @@ developer's number and a capacity, never a target.
   branch, "/" as "-">/<slug>`, cut from the checkout's HEAD; `<slug>` is the
   unit id lowercased, its dots dashes. It is a sibling of the checkout, so
   every relative `children` path reads there as it does in the checkout,
-  with no guard change, and no `CLAUDE.md` above it loads a second time, as
+  and no `CLAUDE.md` above it loads a second time, as
   one would for a worktree nested in the checkout. The branch carries the
   checkout's branch because one repo's worktrees share their refs.
 - A **landing** is the fast-forward of the checkout's branch to a member's

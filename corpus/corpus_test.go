@@ -127,7 +127,7 @@ func TestStaleLock(t *testing.T) {
 	}
 }
 
-// UT-I10's replacement (D6): a head-prose-only edit moves the global rev.
+// A head-prose-only edit moves the global rev.
 func TestHeadProseEditMovesRev(t *testing.T) {
 	root := corpusTree(t, tocNoRev)
 	lock(t, root, LockOptions{})

@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // call runs taco in cwd with the real environment (tests set it by t.Setenv).
@@ -30,6 +34,7 @@ func isolate(t *testing.T) (home, store string) {
 	}
 	home, data := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache")) // the sessions' temp folders, which exit and tidy remove
 	t.Setenv("XDG_DATA_HOME", data)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
@@ -70,7 +75,7 @@ func TestBareListsCommands(t *testing.T) {
 	isolate(t)
 	code, out, _ := call(t, t.TempDir())
 	want := ""
-	for _, n := range []string{"check", "check-install", "commit", "corpus", "describe", "end", "exit", "hold", "hook", "init", "install", "kickoff", "next", "record", "session", "spawn", "start-loop", "status", "stop", "teardown", "tools", "update", "verify", "version", "wait"} {
+	for _, n := range []string{"check", "check-install", "commit", "corpus", "describe", "end", "exit", "findings", "hold", "hook", "init", "install", "kickoff", "log", "next", "record", "session", "spawn", "start-loop", "status", "stop", "teardown", "tidy", "tools", "update", "verify", "version", "wait"} {
 		want += wrap("taco "+commands[n].usage) + "\n"
 	}
 	if code != exitOK || len(order) != len(commands) || out != want {
@@ -106,7 +111,7 @@ func TestHelpAndUsage(t *testing.T) {
 	}
 }
 
-// F39: a typo names the nearest command, a flag error prints the command's
+// A typo names the nearest command, a flag error prints the command's
 // usage, and no usage line is over 80 columns or holds an internal id.
 func TestUsageErrors(t *testing.T) {
 	isolate(t)
@@ -216,6 +221,36 @@ func TestDispatch(t *testing.T) {
 	}
 }
 
+// A SIGTERM to the dispatching process reaches the pinned build it runs, so a
+// board killed by its pid stops its stage (live, the pinned board ran its
+// stage to the end and printed OK after its shim was killed).
+func TestDispatchForwardsSignal(t *testing.T) {
+	_, store := isolate(t)
+	bin := filepath.Join(store, pin, "taco")
+	write(t, bin, "#!/bin/sh\ntrap 'echo TERM > \"$0.term\"; exit 143' TERM\necho $$ > \"$0.pid\"\nwhile :; do sleep 0.1; done\n", 0o755)
+	p := project(t, pin)
+	held := make(chan os.Signal, 1) // the test process outlives the signal either way
+	signal.Notify(held, syscall.SIGTERM)
+	defer signal.Stop(held)
+	got := make(chan int, 1)
+	go func() { code, _, _ := call(t, p, "verify"); got <- code }()
+	for i := 0; !exists(bin+".pid") && i < 100; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(bin + ".pid")
+	child, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	defer syscall.Kill(child, syscall.SIGKILL)
+	syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	select {
+	case code := <-got:
+		if code != 143 || !exists(bin+".term") {
+			t.Fatalf("the pinned build's exit %d, its TERM trap ran: %v", code, exists(bin+".term"))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a SIGTERM to the dispatching process never reached the pinned build (pid %d), which runs on", child)
+	}
+}
+
 // D5: the rev is -ldflags', else build info's release or pre-release tag,
 // else dev.
 func TestRevFrom(t *testing.T) {
@@ -297,15 +332,16 @@ func TestMissingPin(t *testing.T) {
 	if code != exitIncomplete || out != "FAIL taco "+pin+" is pinned and not installed: taco install "+pin+"\n" {
 		t.Fatalf("command: code %d, out %q", code, out)
 	}
-	// A hook runs as this binary, so a guard still guards.
+	// A hook runs as this binary, so the Stop gate still gates.
 	t.Setenv("CLAUDE_PROJECT_DIR", p)
-	if code, out, _ := call(t, t.TempDir(), "hook", "guard-shell"); code != exitOK || !strings.Contains(out, "not a JSON object") {
+	if code, out, _ := call(t, t.TempDir(), "hook", "stop-gate"); code != exitOK || !strings.Contains(out, "not a JSON object") {
 		t.Fatalf("hook: code %d, out %q", code, out)
 	}
-	// A torn or empty pinned build runs the hook here too (F94).
+	// A torn or empty pinned build runs the hook here too, so no hook fails
+	// closed.
 	for _, body := range []string{"", "\x7fELF\x02\x01\x01"} {
 		write(t, filepath.Join(storeDir(&env{getenv: os.Getenv}), pin, "taco"), body, 0o755)
-		if code, out, _ := call(t, t.TempDir(), "hook", "guard-shell"); code != exitOK || !strings.Contains(out, "not a JSON object") {
+		if code, out, _ := call(t, t.TempDir(), "hook", "stop-gate"); code != exitOK || !strings.Contains(out, "not a JSON object") {
 			t.Fatalf("torn hook %q: code %d, out %q", body, code, out)
 		}
 	}
@@ -372,9 +408,9 @@ func TestInstall(t *testing.T) {
 	if st2, _ := os.Stat(bin); !os.SameFile(st, st2) || !st.ModTime().Equal(st2.ModTime()) {
 		t.Fatal("rebuilt a version already in the store")
 	}
-	// A torn or empty build is rebuilt (F94).
+	// A torn or empty build is rebuilt, never run.
 	for _, body := range []string{"", "\x7fELF\x02\x01\x01"} {
-		// By rename, not in place: a binary just run can still be busy (F2).
+		// By rename, not in place: a binary just run can still be busy.
 		write(t, bin+".torn", body, 0o755)
 		if err := os.Rename(bin+".torn", bin); err != nil {
 			t.Fatal(err)
@@ -462,7 +498,7 @@ func TestInstallTag(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(home, ".local", "bin", "taco")); err == nil {
 		t.Fatal("a tag install moved the PATH link")
 	}
-	// L.1: --src beside a tag is a usage error that says why.
+	// --src beside a tag is a usage error that says why.
 	if code, _, errOut := call(t, t.TempDir(), "install", "--src", t.TempDir(), tag); code != exitUsage || !strings.Contains(errOut, "a tag is built from the module proxy, not a checkout") {
 		t.Fatalf("tag with --src: code %d, err %q", code, errOut)
 	}
@@ -546,7 +582,7 @@ func TestCmdRecord(t *testing.T) {
 	call(t, p, "version", "--help")
 	call(t, p, "nosuch")
 	t.Setenv("CLAUDE_PROJECT_DIR", p)
-	call(t, p, "hook", "guard-shell")
+	call(t, p, "hook", "baseline")
 	got := cmdRecords(t, home, p, "s1")
 	if len(got) != 1 || got[0]["text"] != "version" || got[0]["exit"] != float64(0) || got[0]["ms"] == nil {
 		t.Fatalf("want one version record, got %v", got)

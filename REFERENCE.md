@@ -10,9 +10,10 @@ workspace for coding agents. An **architect** session drafts a plan with
 you: an implementation doc in `work/plans/`. An **executive** session then
 works through it one unit (one step of the plan) at a time. Each unit is an
 `/implement` session that plans, builds, passes the board (`taco verify`:
-the harness's checks and your project's tests) and hands off. Hooks hold
-the boundaries: no writes outside the repo, no force-push or other data
-loss, no stop on a red board, and no reads of the secret files you name.
+the harness's checks and your project's tests) and hands off. A hook holds
+one boundary, no stop on a red board; every other per-call boundary is
+Claude Code's own (its permissions, its auto-mode classifier, and the
+`Read(<file>)` denies of the secret files you name).
 
 `taco` is its CLI: one Go binary that embeds the harness. `taco init
 <folder>` installs the harness into a new folder or an existing Git repo
@@ -120,7 +121,8 @@ steps by hand, are in Install and first run, in full, below.
 - During a run, `taco status` at the repo root shows the live units and
   what is next.
 - The automatic review and refresh: every 20 cleared units (`refresh_units`
-  in `.claude/project.json`, 0 off) and after each phase marked `Refresh:`,
+  in `.claude/project.json`, 0 off), when the executive's context reaches
+  `refresh_context` (200000 tokens, 0 off) and after each phase marked `Refresh:`,
   `taco wait` starts a fresh architect. It rereads your intent, measures what
   runs, adapts the plan and hands it to a fresh executive, and the two older
   sessions are ended. The rules: Driver, "The review and refresh".
@@ -149,7 +151,7 @@ finding; the user-level lines (User settings, below) are among them, or
 `--edit-user` merges them into your `settings.json`. A lean install (`--profile lean`, for a child
 a parent renders) has the settings merge (the `taco hook` bindings: `log`
 async on every event but WorktreeCreate and FileChanged, `baseline` on
-SessionStart, the guards on PreToolUse, `stop-gate` on Stop), and no skills,
+SessionStart, `permit` on PermissionRequest, `stop-gate` on Stop), and no skills,
 styles, rules, agents, ledger, `CLAUDE.md` block or
 `sessions`; `taco check` then requires no marker pair. `--parent <dir>`
 puts the corpus in a sibling parent instead of the repo: it makes or reruns
@@ -277,7 +279,18 @@ trust) it reads from the account that session starts on, and `taco init
 --edit-user` writes there. Without that variable no launcher is asked or needed:
 in a plain tab under such a launcher, with no `CLAUDE_CONFIG_DIR`, the listings
 are the active account's, and the server configs, settings and trust are read
-from `~/.claude` and `~/.claude.json`. A session
+from `~/.claude` and `~/.claude.json`. Under such a launcher a unit's
+inventory line keeps the account its session started on, by its folder's
+name (`.claude` for `~/.claude`), in the name of the baseline file the line
+names: `work/scratch/baseline-<unit>-on-<account>.txt`. The line stays ten
+fields, and with no launcher the name is `baseline-<unit>.txt` as before, so
+any TACO reads either line alike. A usage limit holds that account alone
+(`taco wait`, below), and a resume starts on the account active then, its
+line then naming it. To move a whole run there at once (its limit met on
+one account while another has room): `taco spawn move executive`; to stop it
+all and resume it as it was: `taco spawn pause executive` and `resume
+executive` (Hand
+starts, below). A session
 started by a TACO older than this rule can hold an account's folder in
 `CLAUDE_CONFIG_DIR` alone, which reads as your own setting, and so do those it
 starts: start the executive again from a plain tab.
@@ -292,7 +305,9 @@ its `-ldflags -X main.rev`, else its build info's tag (not a pseudo-version,
 not `+dirty`), else `dev`, which writes no pin.
 
 - **Dispatch.** Any `taco` started inside a project runs the pinned version
-  from the store when it is not that version itself. No pin, no dispatch. A
+  from the store when it is not that version itself, and passes each SIGTERM,
+  SIGINT and SIGHUP it gets on to it, so a board killed by its pid still
+  stops its stage. No pin, no dispatch. A
   command's project is the nearest parent folder of its cwd holding
   `.claude/project.json`, so a board run at another repo's root runs that
   repo's pin. That folder is also the command's root. `taco hook`'s project
@@ -305,17 +320,36 @@ not `+dirty`), else `dev`, which writes no pin.
   <pin> is pinned and not installed: taco install <pin> to repair, or taco
   update <folder> to upgrade` and writes nothing. With `--parent`, both
   folders must be installed at one pin; otherwise it refuses, naming each
-  pin. A first install, and a `dev` build, install as themselves.
+  pin. A first install run from inside a project pinned to another version
+  prints `init: run from inside <root>, pinned to <pin>; running it` and runs
+  that pin's build (a `FAIL` naming it when it is not installed), whose `OK
+  init` line ends `pin-of=<root>`. Any other first install, and a `dev`
+  build, install as themselves.
+- **A merge conflict in `.claude/project.json`.** Every command but `taco
+  hook` prints `FAIL taco pin: <file> holds a merge conflict (…): resolve it,
+  then rerun` and exits 3; `init`, `update` and `version` refuse the same way.
+  `taco hook` runs the pin `HEAD`'s `project.json` holds (this build where
+  that pin is not installed), so the hooks still run while the conflict is
+  fixed, and names the conflict and the build that ran on stderr and in a
+  `pin` log record. A file that does not decode for another reason is the
+  command's own finding (`taco check`).
 - **A pinned version missing from the store** (or a pin that is not a
   rev or tag), or one that will not start (torn, empty, killed as it
-  loads). `taco hook` runs as the binary on PATH, so a guard still
-  guards and Bash stays usable. Every other command prints `FAIL taco <rev> is pinned and not installed: taco install <rev>` and
+  loads). `taco hook` runs as the binary on PATH, so the hooks still
+  run and Bash stays usable. Every other command prints `FAIL taco <rev> is pinned and not installed: taco install <rev>` and
   exits 3, so no board is green on the wrong version.
 - **Side by side.** Two projects pinned to two versions run at the same time;
   each hook and command call resolves its own project's pin. To move a
   project to another version, newer or older: `taco update`, run by that
   version's build (`taco install <rev|tag>` first for an older one). Like
   `init`, it never dispatches: it moves the pin (Commands › Install).
+- **A live wait.** `taco wait` reads its checkout's pin at each pass
+  boundary. Moved to a build in the store, it prints `OK pin <old> -> <new>:
+  the wait goes on in the pinned build` and execs that build with its own
+  arguments: the background task goes on, no wake. A move it cannot hand
+  over (not installed, or the exec failed) ends it with `OK pin <old> ->
+  <new>: … run taco wait again`, exit 0, the stop gate's re-arm. A loop's
+  checkout moves only when it merges `main`.
 - **One version.** The pin names the CLI and the payload it embeds; `init`
   prints it as `sha=`, which the sync commit's subject carries.
 - **A sync** is `taco install` (when the CLI changed), then `taco update .`
@@ -348,15 +382,12 @@ overwrites.
 - **Board stages**: `.claude/project.json`'s `stages`, run in order after the
   harness stages on a full `taco verify`:
   `{"prefix": "ls", "stages": [{"name": "test", "run": "sh scripts/test.sh"}], "sessions": {…}}`.
-  A stage exits 0 for OK; it may print `<name> SKIP <why>` to report SKIP;
+  A stage exits 0 for OK; it may print `<name> SKIP <why>` to report SKIP,
+  which leaves the board not green (exit 3);
   after the first FAIL the rest are NOTRUN. Names match `^[a-z][a-z0-9-]{0,9}$`
   and may not be `corpus`, `harness` or `stages`. A stage with `"fast": true`
   also runs under `taco verify --fast`, so the Stop gate runs it: mark a quick
   check that must hold at every stop, such as your own corpus's lock check.
-- **Generated files**: `"generated": {"docs/spec-lock.json":
-  "scripts/lock.sh"}` maps a root-relative pattern (a `sh` case pattern, `*`
-  crossing `/`) to the command that writes the file; the write guard refuses
-  a hand edit to a match, naming that command.
 - **Your own skills, agents and scripts** under `.claude/skills/`,
   `.claude/agents/` and `.claude/scripts/`: the manifest does not list them,
   so `taco check` neither checks nor counts them. A deploy or debug procedure
@@ -368,23 +399,22 @@ overwrites.
   the doc), `smarter` (audits, deep reviews, design), `common` (the default)
   and `quick` (straightforward, fully specified edits). Change a model or an
   effort here and nowhere else; `taco session <role>` prints the flag line.
-- **A secret file** (opt-in): the payload denies nothing (`deny: []`), so out of the box no guard refuses anything on
-  secret grounds. To protect a file, add `Read(<name>)` and `Edit(<name>)`
-  (and the `**/` forms) to `permissions.deny` in `.claude/settings.json`, and
-  the name to `.gitignore` (`taco init` adds no secret name there). From the first Read deny the shell and write
-  guards hold the whole boundary for every denied name: reading it, a
-  recursive grep over the root or a directory holding one, `rg -u` and
-  `git grep --no-index` are refused, naming the routes that ask about the
-  file without opening it. `taco check` turns red if a glob-free secret
-  name is not ignored.
-- **Secret-load routes** (optional): `secret_loads` in `.claude/project.json`,
-  a list of extended regular expressions, each a whole one-line command that
-  hands a denied file to a process without printing it, e.g.
-  `"(npx )?wrangler secret bulk [A-Za-z0-9_./-]+"`. The shell guard allows a
-  command naming a secret when it matches one whole, unquoted, with no
-  prefix, redirect, pipe or follow-on.
+  A unit tier may add `"window": <n>` (whole tokens, at least 100000, Claude Code's least; its units start
+  with `--autocompact <n>`; absent is none) and `"headless": <bool>` to run its units as `claude -p` in
+  their pane (absent true on `common` and `quick` in mode `auto`, false elsewhere:
+  ship D.1, `common` measured saving tokens, `quick` the developer's call; never on mode `plan`; `taco spawn`).
+  Each spawn and `--resume` reads its tier's model here, so to stop a model
+  for a run, change the tier's `model`, never the blocks' `Tier:` lines.
+- **A secret file** (opt-in): the payload denies nothing (`deny: []`). To
+  protect a file, add `Read(<name>)` and `Edit(<name>)` (and the `**/`
+  forms) to `permissions.deny` in `.claude/settings.json`, and the name to
+  `.gitignore` (`taco init` adds no secret name there). The deny is Claude
+  Code's own: it refuses the file tools; no taco hook reads it. `taco check`
+  turns red if a glob-free secret name is not ignored.
 - **Coordinated children** (optional): `children` and `child_harness` in
-  `.claude/project.json`; harness-spec §15 and `taco spawn` (Commands, Run).
+  `.claude/project.json`, each `child_harness` entry `{entry, kickoff_dir,
+  board}`, `board` the command run at that child's root that boards it
+  (`taco verify --root`); harness-spec §15 and `taco spawn` (Commands, Run).
 - **Parallel loops** (optional): `build_order` and `/executive conduct`;
   harness-spec §15 and `loops.md`.
 - **Parallel units** (optional): a doc's parallel group, `taco spawn
@@ -442,6 +472,7 @@ replacing them, leaving each conflict for its session (`taco update` below).
 | `.claude/harness-manifest.json` | rewritten, with the payload's version (`payload`) and each installed file's git blob id (`hashes`, the block's inner lines under `CLAUDE.md`); commit it with the install |
 | `.claude/project.json`, `work/ledger.md`, the corpus seeds | written only when absent; missing keys added; a `sessions` role with no `use` gets the default role's, a role of yours a `WARN`; the pin set on a first install and kept by a rerun (Pin) |
 | `.gitignore` | missing lines appended; every other line kept |
+| `.gitattributes` | where the corpus module is installed, `docs/decisions.md merge=union` appended when missing, so two branches' appends merge clean; every other line kept |
 | `work/plans/`, `work/roadmap.md`, `work/v<version>-build-order.md` | never written |
 
 ## This repo
@@ -489,7 +520,7 @@ internal finding ids; flags are parsed by the standard
 `flag` package; stdout, stderr and exit codes follow Output unless a line here
 says otherwise. `taco` alone lists the built commands, one line each (today
 `check`, `check-install`, `corpus`, `describe`, `end`, `exit`, `hook`, `init`,
-`install`, `session`, `spawn`, `start-loop`, `stop`, `teardown`, `verify`,
+`install`, `session`, `spawn`, `start-loop`, `stop`, `teardown`, `tidy`, `verify`,
 `version`, `wait` and the rest of `taco`'s list). An
 unknown command is `taco <name>: unknown command; did you mean <nearest>?`
 and the nearest command's usage on stderr, exit 2. A flag or argument error
@@ -688,7 +719,20 @@ it fills the store and moves nothing; a relative `XDG_DATA_HOME` is refused.
 
 ### Board
 
-`taco verify [--fast] [--fresh]`
+`taco verify [--fast] [--fresh] [--root <dir>]`
+- the board of the project at `--root <dir>`, default the one holding the
+  cwd. A `children` root that a coordinating project's
+  `child_harness.<n>.board` names (a child on its own harness, no
+  `project.json`) runs that command at its root as its one stage, logged in
+  its own `work/scratch/verify.log`, which the clone's `info/exclude`
+  keeps ignored; the coordinating project is `TACO_ROOT` when its
+  inventory holds this pane's unit and that unit's root or `Writes:` is
+  this checkout, else the one holding the cwd. A command run where no
+  `project.json` is found runs the build that same coordinating project
+  pins.
+- first, `WARN tmp: the filesystem holding /tmp is <n> % used (…)` when it
+  is 65 % used or more (boards failed at 80 %; one tool's cache can take 15
+  points of a 7.7 GB tmpfs); it changes no exit code.
 - reuse: a full run on a clean tree whose logged
   full run in `verify.log` is green on every stage, on this tree, with the
   same HEAD for each repo `children` names (the log's second line), runs
@@ -702,16 +746,29 @@ it fills the store and moves nothing; a relative `XDG_DATA_HOME` is refused.
   are NOTRUN.
 - `--fast`: `corpus`, `harness` and the stages marked `"fast": true`. The Stop
   gate runs this.
-- one run at a time: a second caller waits up to `VERIFY_LOCK_WAIT` seconds
-  (default 600), then exits 75.
+- one run at a time: a second caller prints `WAIT verify: another run holds
+  work/scratch/verify.lock; waiting up to <n>s` at once and waits up to
+  `VERIFY_LOCK_WAIT` seconds (default 110, inside Claude Code's 120 s), then
+  prints its FAIL line and exits 75.
+- across checkouts: a full board also takes one of 3 machine-wide slots, flock
+  files `board-slot-<n>.lock` under `$XDG_RUNTIME_DIR/taco`; with all held it
+  prints `WAIT verify: all 3 board slots on this machine are held …` and waits
+  within the same bound. A `--fast` board (the Stop gate's) and a board run
+  inside another board's stage (`TACO_BOARD_SLOT` set) take no slot.
+- each project stage runs in a process group of its own; a board stopped by
+  SIGTERM, SIGINT or SIGHUP kills that group before it exits, so no stage runs
+  on into the next board.
 - the run id is `<UTC>-<pid>-<tree12>`, the tree as `git add -A` would stage
   it; a second run in one process within a second takes the next second, so
   in-process runs (the Stop gate's) never share an id or a kept log. The whole output goes to `work/scratch/verify.log` (a full run) or
   `work/scratch/verify-fast.log` (`--fast`), so the last full run survives
   a fast one; `taco exit` reads the full log. A red run's output is also
   kept as `work/scratch/verify-<id>.log`, which no later run overwrites: read it before rerunning.
-- stdout, green: `OK verify stages=<n> run=<id>`. A `<stage> SKIP <why>` line
-  is printed even on green: SKIP is never OK.
+- stdout, green: `OK verify stages=<n> run=<id>`. A board with no FAIL but a
+  `<stage> SKIP <why>` line is not green and not red: it prints that line,
+  then `SKIP verify <stage,stage…>: a skipped stage is not a pass; give it its
+  inputs run=<id>`, and exits 3, which `taco commit`, the Stop gate and `taco
+  exit` all read as not green.
 - stdout, red: only the SKIP, FAIL and NOTRUN rows (`<stage> FAIL <first
   finding> · log=<kept log>`, then that FAIL's findings, or with none its
   output's lines: past 20, the first 5, `… <n> lines omitted · log=<kept
@@ -723,15 +780,18 @@ it fills the store and moves nothing; a relative `XDG_DATA_HOME` is refused.
   rows go to the log.
 - outside a project: `FAIL verify: no .claude/project.json in <cwd> or above`,
   exit 1.
-- exit 0 green · 1 red · 2 usage · 75 the lock is held, nothing ran.
+- exit 0 green · 1 red · 2 usage · 3 SKIP, not green · 75 the lock or every
+  machine slot stayed held, nothing ran.
 
 `taco check`
 - the harness under `.claude/` and `CLAUDE.md`: the caps; skill and agent
   frontmatter; settings (memory, project MCP and plugins off; every bound hook
-  command is `taco hook <known name>`; each guard ends `|| exit 2`; the allow
-  list names `taco`; the secret probes; `guard-shell`, `guard-writes` and
-  `stop-gate` each bound on its event); the `CLAUDE.md` marker pair;
-  `project.json` by one typed decode, one line per bad field; `sessions`,
+  command is `taco hook <known name>`; a project's own PreToolUse hook ends
+  `|| exit 2`; the allow list names `taco`; the secret probes; `stop-gate`
+  bound on Stop; a binding to the retired `guard-shell` or `guard-writes`
+  is a finding that `taco update` removes); the `CLAUDE.md` marker pair;
+  `project.json` by one typed decode, one line per bad field; `sessions`
+  (`headless` a bool, never on mode `plan`, the executive or the architect),
   `children`, `child_harness`, `reviewers`; the ignore probes; manifest
   ownership; citations.
 - a cited path that is missing is a finding in `CLAUDE.md`, a `SKILL.md`, an
@@ -740,9 +800,7 @@ it fills the store and moves nothing; a relative `XDG_DATA_HOME` is refused.
 - logged warns, each with its line to paste: `autoMode`, or `defaultMode`
   `auto` or `bypassPermissions`, in `settings.json` or `settings.local.json`
   (Claude Code ignores both there); a `Read`, `Edit` or `Write` rule written
-  `/abs/path` where `//abs/path` is meant; a deny that leaves the secret
-  boundary off (an `Edit` or `Write` deny with no `Read` beside it, or
-  `Read(*)`).
+  `/abs/path` where `//abs/path` is meant.
 - stdout: findings, then `OK check` or `FAIL check: <n> findings`. The caps
   summary goes to the log.
 
@@ -774,12 +832,22 @@ A unit starts, and `taco end` scopes, by the workspace of the agent the
 inventory header names, so a wait run from elsewhere spawns into the
 project's own workspace.
 
-`taco session <role>`
+`taco session <role> [--resume <sid>]`
 - `<role>`: `executive`, `architect`, `smartest`, `smarter`, `common`, `quick`
   or `deploy`.
 - stdout: one line of `claude` flags for that role (`--model --effort
-  --permission-mode`, the executive's auto-compact, a unit tier's Concise
-  style). Exit 1 when `project.json` lacks a valid entry for it.
+  --permission-mode`, the executive's auto-compact), then `--session-id` with
+  a new id (`--resume <sid>` under `--resume`), then one `--settings` JSON
+  holding the role's style (`executive`, `architect`, a unit tier's
+  `Concise`) and the hand start's temp env: `TMPDIR` and `CLAUDE_CODE_TMPDIR`
+  both `${XDG_CACHE_HOME:-~/.cache}/taco/tmp/<sid>`, made by this command,
+  and `PYTHONDONTWRITEBYTECODE=1`, as `taco spawn` gives its tabs. Claude
+  Code applies that env to the session's own process (task outputs,
+  scratchpad), its Bash and its subagents. A project's settings `env` cannot
+  carry the two (Claude Code leaves them out), and a later `--settings`
+  replaces this one, so put these flags last. A plain `claude` typed without
+  them gets none of it. Exit 1 when `project.json` lacks a valid entry for
+  it.
 
 `taco spawn <unit> [<tier>] [--note <file>] [--cwd <root>] [--worktree] [--add-dir <dir>]... [--resume <sid> | --sid <sid>]`
 - starts one unit session under herdr: the name `<prefix>-<unit>`, the tier's
@@ -798,19 +866,52 @@ project's own workspace.
   paste and its skill not run; one of about 600 was not).
 - `<tier>` defaults to the first word of the block's `Tier:` line in the
   header's `doc=`.
+- a tier whose `sessions.<tier>.headless` is true (absent true on `common` and `quick` in mode `auto`, else false; `taco
+  check` refuses it on mode `plan` and on the executive and architect) starts
+  headless: no `herdr agent start`, but `herdr pane run <pane> "claude -p
+  --output-format stream-json --verbose --name <name> --session-id <sid>
+  <the same flags> <first prompt> | tee -a
+  <root>/work/scratch/stream-<unit>.jsonl"` in the new tab, so the pane
+  shows the stream and the wait reads it; beside it `stream-<unit>.sh`, the
+  send-back (`--resume <sid>`, the same flags, no appended prompt, its prompt
+  read from `prompt-<unit>.md`), which every act line that prompts the unit
+  names (Driver). herdr names no agent of it: the lookup by name answers from
+  the unit line's pane (`herdr pane get`) and its taco log, `idle` once the
+  run's last main event is a `SessionEnd`, else `working`, gone with the
+  pane, so `taco end`, `taco status` and the spawn's own refusals read it as
+  any unit. Any other spawn of the unit removes the stream.
+- first, with a header `doc=`, the unit's block is read as `taco kickoff
+  --check` reads it (the block's own lines, and the doc's `Commit prefix:`
+  and step-log heading); each fault prints its `FAIL <unit> <check>: <why
+  and the line to write>`, then `FAIL block pane=- sid=-: <unit> in <doc>
+  does not read whole …`, exit 1, nothing made. A unit with no block whose
+  id is a template's pass (`I.1` beside `I.n`) is refused so too. The wait's
+  spawn prints the same FAIL lines and `REFUSED <unit>: …` once per the
+  block's content and refusal, and spawns it once it reads whole.
 - the kickoff: `work/scratch/kickoff-<unit>.md` as it is when it exists (a
   send-back or a resume), else rendered by `taco kickoff` from the header's
-  `doc=`; `--note`'s text is appended.
+  `doc=`; a file rendered for another doc or another executive (its first
+  line names them) is rendered again; `--note`'s text is appended.
 - before anything is made: the checkout on its home branch (the one
   `taco exit` expects), holding no stray branch or remote, and level with its
   upstream after a fetch, else `FAIL precondition: <why>` in exit's words
   (`branch: HEAD is <b>, not main`, `branches: stray: <b>`), exit 2
   (skipped under `--resume`). The unit's tab gets `TACO_ROOT=<this root>`,
-  so its commit and Stop read this inventory from a child or a worktree, and `CLAUDE_CODE_TMPDIR=${XDG_CACHE_HOME:-~/.cache}/taco/tmp`, so
-  task outputs and scratchpads sit on disk, off the tmpfs; nothing deletes
-  them at a session's end. Then the porcelain's paths go to
-  `work/scratch/baseline-<unit>.txt`, the prefixes `taco exit --baseline`
-  reads.
+  so its commit and Stop read this inventory from a child or a worktree;
+  `TMPDIR` and `CLAUDE_CODE_TMPDIR` both
+  `${XDG_CACHE_HOME:-~/.cache}/taco/tmp/<sid>`, the session's own folder
+  (a resume reuses its sid's), so its tools, tests, task outputs and
+  scratchpad sit on disk, off `/tmp`, which is often a tmpfs; and
+  `PYTHONDONTWRITEBYTECODE=1`, so a read-only session that imports a script
+  writes no `__pycache__`. A unit's folder goes at its clean end (`taco exit
+  --end` under a `doc=` header), a loop's sessions' at its teardown, and the
+  rest by `taco tidy`, each within `taco tidy`'s bounds. Before it
+  starts anything, spawn prints `WARN tmp: …` when the filesystem holding
+  `/tmp` is 65 % used or more (boards failed at 80 %); `taco verify` prints
+  the same line first. Then the porcelain's paths go to
+  `work/scratch/baseline-<unit>.txt` (`baseline-<unit>-on-<account>.txt`
+  under an account launcher: Which Claude account), the prefixes `taco exit
+  --baseline` reads; a restart of the same session keeps its unit's.
 - it starts lean: `--setting-sources project,local
   --strict-mcp-config` (and what it declares, `taco tools` below), with the user settings file's `autoMode`,
   `permissions`, `env` and `modelSettings` in the one `--settings` JSON. It
@@ -916,8 +1017,18 @@ passes `--remote-control <name>`.
   hand-off under way, a third start of one refresh. Beside a `review` line it
   is the restart, the header's executive's alone: the standing architect's
   last screen is saved and its pane closed first, refused while it is
-  working (but after a `STUCK`).
+  working (but after a `STUCK`). A start that fails with its agent gone drops
+  the line and, where the header has no `due=`, sets `due=asked`, so a review
+  opened by hand holds spawns as a wait-started one does. `taco wait` starts
+  none where the checkout's `.claude/skills/architect/SKILL.md` has no
+  `review-and-refresh` mode: it prints `OK refresh skipped: …` once, clears
+  `due=` and goes on.
 - `refresh executive <doc>` needs a header naming its `doc=` (see below).
+- `kick-off executive` and `refresh executive` refuse a doc with no
+  `^signed-off: [0-9]` line, the executive's start check: `FAIL
+  precondition: <doc> has no sign-off line: …`, naming the line to write
+  (`signed-off: <YYYY-MM-DD> — <who>`), exit 2. `work/ledger.md`, a conductor's doc, needs
+  none. `taco kickoff --check` reads no sign-off: it runs before one.
 - `kick-off executive <doc> --sid <sid>` (the old kick-off):
   `<prefix>-executive-r0` under the sid the header records, prompted
   `/executive <doc>` with the plan's `Step:` line.
@@ -970,6 +1081,44 @@ passes `--remote-control <name>`.
   (`loops.md` §8, the conductor's): in the loop's workspace and checkout, the loop's
   architect `<prefix>-<run>-architect` or its executive (the loop's header
   name), prompted to redo its resume step.
+- `move executive`: the whole run onto the account a new session starts on
+  now: the header's executive is ended (`OK end`), then each live unit whose
+  line does not keep that account is ended, keeping its line, and resumed
+  there by its own `--resume` (its sid, herdr name, line and baseline kept,
+  the line then naming the account), and last the executive is resumed under
+  its own name and sid, prompted to redo its resume step. It ends `OK move
+  account=<a> executive=<name> units=<ids|->`, or `FAIL move … left=<ids>`
+  when a unit's end or resume failed (that unit's lines above say why; the
+  executive is resumed all the same). A unit herdr reports gone is left to
+  `taco wait`'s `GONE`, whose act is the same resume; one herdr cannot be
+  asked about is left on its account, `FAIL move <unit>: herdr: …`, and
+  counted in `left=`. Refused (exit 2) where
+  no account launcher marks the calling session (Which Claude account,
+  above); refused (exit 1) from the executive's own session or pane, since a
+  session cannot end itself inside its own call (the developer runs it from
+  another pane), while a review is live, and while the run is paused (its
+  resume starts each session on the active account).
+- `pause executive`: the whole run stopped, to be resumed as it was: the
+  header gains `paused=<time>`, the executive is ended, and each unit's
+  session is ended with its line kept at phase `paused` (sid, herdr name and
+  baseline kept). It ends `OK pause executive=<name> units=<ids|->`, or
+  `FAIL pause … left=<ids>`. While paused nothing spawns (a unit's spawn is
+  refused), `taco wait` prints `PAUSED <name> since=<time>` and exits, a
+  paused line is never `GONE`, a conductor's wait reads a paused loop as no
+  `GONE`, and `taco status` prints `PAUSED since=<time>` and each paused
+  line with `last=paused sid=<sid>`. Refused as `move executive` is, from the
+  executive's own session or pane and while a review is live; a second
+  pause ends what is live again.
+- `resume executive`: the mark cleared, each paused unit resumed by its own
+  `--resume` (as `GONE`'s act), then the executive under its name and sid;
+  `OK resume executive=<name> units=<ids|->`, or `FAIL resume … left=<ids>`
+  (a left unit is the wait's `GONE`). Refused (exit 2) when the header has no
+  `paused=`.
+- On a conductor (a checkout with `loop` lines), `move`, `pause` and
+  `resume` then run the same verb in each loop line's parent checkout, from
+  the caller's pane (not that loop's executive), in the loop's workspace,
+  each printing its own lines; a conductor's own refusal or failure stops
+  before its loops.
 - `update architect`: `taco update`'s session, `<prefix>-update`
   at the role's flags in the default style, prompted `/update`, with no
   executive header; as `onboard architect` (Install and first run, in full), a failed
@@ -989,53 +1138,78 @@ Both forms print `OK spawn <name> pane=<p> sid=<s> repo=<r> started=<ts>
 tier=<t>`, or `FAIL <step> pane=<p> sid=<s>: <why>`, and press no key but the trust row above (the prompt then waits up to 15 s for Claude's input box) and, when herdr reports the first prompt stalled, Enter while it is still typed and the pane is at no dialog, for up to 15 s; the text goes once. Exit 0
 spawned · 1 a step failed or it refused · 2 usage, nothing created.
 
-`taco exit <unit> [--end] [--record]` · `taco exit <PREFIX> <unit> <doc> [--root <R>] [--worktree] [--baseline <file>] [--expect <branch>] [--end <agent> <pane>]`
+`taco exit <unit> [--end] [--record] [--log <text>]` · `taco exit <PREFIX> <unit> <doc> [--root <R>] [--worktree] [--baseline <file>] [--expect <branch>] [--end <agent> <pane>]`
 - `exit <unit>` needs a header naming its `doc=`: the agent, pane, checkout
   (the line's repo: this checkout, a child, or a `--worktree` of one) and
   baseline come from the unit's line, the doc and its `Commit prefix:` from
-  the header. The positional form parses as before. `exit <unit>` and the
+  the header; the line's repo is the unit's root (its block's `Session:`
+  directory), so a child-only unit's exit needs no `--root`. The positional
+  form parses as before; its `--root` is for a repo no unit runs in. `exit <unit>` and the
   Stop gate's end check expect the checkout's `run/<run>` branch in a loop's
   checkout, else `main`; `--expect` overrides.
 - under a `doc=` header (either form) two more checks: `yaml`, a readiness
   YAML in `work/scratch/yaml-<unit>.md`, which the Stop gate saves from the
   unit's last message (never the transcript), printed `yaml=<file>`; and
-  `review`, at a `(review point)` (or `(review point; <a note>)`) or `/settle` unit, the verifier's
-  `SubagentStop` in the unit's taco log.
+  `review`, at a `(review point)` (or `(review point; <a note>)`), `/settle` or merge unit, the verifier's
+  last `SubagentStop` in the unit's taco log since its line's `started`, with
+  no later `SubagentStart` of that agent (an interim stop is not its report).
 - the clean-exit checks on checkout `R` (default this one): `fetch`,
   `porcelain` (against `--baseline`), `branch` (`--expect`, default `main`),
   `level`, `branches`, `remotes`, `subject` (`<PREFIX> <unit>: `), `scope`,
-  `board`. There is no tick check.
-- `porcelain`: the header's `doc=` and `work/ledger.md` are the
-  coordinator's unless the step's `Writes:` names them, and always beside a
+  `board`. There is no tick check. Each reads the unit's own commits (subject
+  `<PREFIX> <unit>:`), not HEAD's alone, so exit can be rerun after a record.
+- `subject` FAILs only when a commit after the unit's newest one touches a
+  path that is not a record path (`taco commit`'s list: the header's doc and
+  its records file, the ledger and its records file, the build order,
+  `work/scratch/asks/`), naming that commit and path. A unit with no commit
+  passes it; `porcelain` reads its `Writes:` paths.
+- before `porcelain`, the restore brings each record path the step's
+  `Writes:` names up to HEAD on disk (a record's change waits at HEAD while
+  the unit lives): in the Stop gate's end check always, in `taco exit` only
+  while the unit's agent is not `working`.
+- `porcelain`: every record path is the coordinator's unless the step's
+  `Writes:` names it, and always beside a
   loop's merge unit `M-<run>`, whose `Writes:` names them as its record; a path inside
   `Writes:` (or one the unit committed) is `beyond baseline: <paths>`; any
   other is `not yours: end with the YAML and blocked_on: naming it: <paths>`.
-- `scope` reads the `Writes:` line of `<doc>`'s `#### <unit> ` block alone and
-  prints the unit's committed files it does not name as `outside=<files>`, for
-  the executive to read against the YAML's `resolved:`: never a failure.
-  Paths are read literally: a brace list or a relative path (`../x`) lands in
-  `outside=` too, so read it against the YAML. A token names a file by its path, a folder above it, or, a bare upper-case
-  word, its stem (`README` names `README.md`); `<doc>` itself is the record.
-  The line is read at column 0 or as a `- **Writes:**` bullet; one
-  missing from the block fails.
+- `scope` reads the `Writes:` list of `<doc>`'s `#### <unit>` block (§ Doc
+  readers) and prints the unit's committed files it does not name as
+  `outside=<files>`, for the executive to read against the YAML's
+  `resolved:`: never a failure. A path names a file it is, or one under it,
+  or, a bare upper-case word, its stem beside it (`README` names
+  `README.md`); `<doc>` itself is the record. A merge commit's files are
+  only those it changed against both parents, not what it merged in. A
+  block with no line-start `Writes:` fails; so does a unit with no block of
+  its own beside a template it is a pass of (``no block `#### I.1`: copy
+  `#### I.n`'s lines under `#### I.1 <title>`, with its own tick line``).
+  The baseline file holds a path or a `git status --porcelain` line each.
 - `board` finds a full green run on the tree as it stands (the work tree as
   `git add -A` would stage it: HEAD's tree when clean; one function with
   `taco verify`'s run id and `taco commit`) in `work/scratch/verify.log`
   (run ids end in the tree; `taco verify` logs each stage's exit, not its
   result line, so every declared stage must be logged with exit 0 and no
   `SKIP`), and otherwise runs `taco verify` in process; not while another
-  check fails. A child `child_harness` lists (its own harness, no
-  `project.json`) is boarded by the coordinating root's board instead:
-  the last full run in the root's `work/scratch/verify.log` must be green and
-  logged no earlier than the child's last `<PREFIX> <unit>:` commit, else
-  `FAIL board` names that run; no `taco verify` runs in the child.
+  check fails. When every commit after the unit's newest touches record
+  paths only, a green run on that commit's tree also passes; a unit with no
+  commit has no board check. A child `child_harness` lists (its own harness, no
+  `project.json`) is boarded like any root, by its `child_harness.<n>.board`
+  run at its root (`taco verify --root <child>`): a green run on its tree in
+  its own `work/scratch/verify.log`, else that command run now.
 - `--end <agent> <pane>`, only when nothing failed: lands a `--worktree` unit
   (fast-forward merge, push), ends the session, removes the worktree and its
   branch, deletes the unit's kickoff files and the session's runtime settings
-  file. Under a `doc=` header it also deletes the unit's line and baseline
-  and sets the header's `progress=`; under today's header the line
-  is the caller's.
-- `--record`, after a clean `--end`: `taco record <unit>`, `outside=` carried.
+  file. Under a `doc=` header it also deletes the unit's line and baseline,
+  removes the session's temp folder within `taco tidy`'s bounds (its line,
+  `tmp …`, before the `OK` line) and sets the header's `progress=`; under
+  today's header the line is the caller's.
+- Under a `doc=` header a clean `--end` first writes
+  `work/scratch/record-<unit>.args` (`<unit>`, `--outside <paths>`, `--sid
+  <the line's session>`, `--log <text>`), with `--record` or without it, so
+  the ended unit's record is pending: the wait's retry records it, and
+  neither the wait nor `taco next` offers the unit again. A failed end
+  removes it.
+- `--record`, after a clean `--end`: `taco record <unit>` at once from that
+  file; `--log <text>` (with `--end`) is the record's `--log`.
 - stdout: `FAIL <check>: <why>` per failed check, `outside=…` when any,
   `yaml=…`, `files=<the unit's committed files>`, then `OK exit <unit>` (with
   `--end`, `[landed=<sha>] ended=<agent>`, then record's line) or `FAIL exit
@@ -1051,7 +1225,13 @@ spawned · 1 a step failed or it refused · 2 usage, nothing created.
   with no `origin` remote (a new project's: `OK commit <sha> · <board line>
   · not pushed (no origin)`, exit 0). With nothing to
   commit in the paths, HEAD is the commit when its subject is the `-m`
-  subject (a commit made unpushed or unboarded), else usage.
+  subject (a commit made unpushed or unboarded), else usage; in a unit's
+  session the subject read is the unit's newest commit's, which a record
+  commit may have put below HEAD.
+- where nothing can board the checkout (no `project.json` there or above,
+  and no coordinating project's `child_harness.<n>.board` names it), refused
+  before `git add`, exit 2, nothing done, naming `git -C <repo> commit` and
+  `git -C <repo> push` as the route.
 - a record commit, every path under `work/`, boards with the fast stages
   (`taco verify --fast`) and its board line
   begins `board --fast (every path under work/):`; not in a unit's session,
@@ -1064,24 +1244,77 @@ spawned · 1 a step failed or it refused · 2 usage, nothing created.
 - in a unit's session (the line holding `HERDR_PANE_ID` under a `doc=`
   header, in the inventory of `TACO_ROOT` when spawn set it, else this
   root's) a subject that is not `<PREFIX> <unit>: …` is refused, exit 2,
-  nothing done.
+  in the unit's root and the doc's checkout; in another child its
+  `Writes:` names, the subject is `<that child's children name> <unit>: …`;
+  nothing done; so is a path that is or holds a records file
+  (`*.records.jsonl`, a folder's files expanded): `<file> is taco's record`.
+  A record path (below) the unit's `Writes:` names, its doc as a rule, is
+  committed as a record's writer commits: HEAD read once, the record commits
+  that landed since the file's last other commit restored onto the disk, the
+  paths added to a temporary index read from that HEAD, `commit-tree`, and
+  `update-ref` only while the branch is still there, then the main index
+  entries set to the commit; so a record landing meanwhile is kept, never
+  reverted. A moved branch or a held lock starts again, and `git add` and
+  `git commit` of any other commit wait out a held `index.lock`, at most 20
+  tries 100 ms apart.
+- at a review point (the unit's block marked `(review point)`, or a
+  `/settle` unit) the commit is made and boarded, and pushed only once the
+  unit's taco log holds the verifier's `SubagentStop`: before it, `OK commit
+  <sha7> · <board line> · not pushed: <unit> is a review point …; once the
+  review passes, the next taco commit pushes it`, exit 0.
 - beside a live unit (a unit line naming this checkout's repo whose agent
-  herdr does not report gone) from any pane but that unit's own: refused,
-  exit 2, nothing done: `unit <u> is live in <repo>: its exit wants its
-  commit last; taco exit <u> --end first, or leave the line for its record`.
+  herdr does not report gone) from any pane but that unit's own, a unit owns
+  its `Writes:`: a commit whose every path is a record path the unit's
+  `Writes:` does not name lands as any commit does (the unit's staged files
+  stay staged and out of it); else refused, exit 2, nothing done: `unit <u>
+  is live in <repo>: its exit wants its commit last; …`, or for a record
+  path its `Writes:` names, `… its Writes: names <path>: taco record --note
+  "<text>" lands a step-log line beside it; any other edit of it waits for
+  the unit's exit`. The record paths: the header's doc and its records file,
+  `work/ledger.md` and `work/ledger.records.jsonl`, the build order
+  (`build_order`) and files under `work/scratch/asks/`. The git commit guard
+  names no paths, so it refuses any `git commit` beside a live unit; a
+  review architect's live line refuses every other session's commit.
 - stdout: `OK commit <sha7> · <the board's result line> · pushed <branch>`,
   or verify's red rows and excerpts (which name the failing test and the kept
   log), then `FAIL board: <verify's FAIL line>` and `FAIL commit <sha7>:
   committed, not pushed`.
   Exit 0 · 1 · 2.
 
-`taco record <unit> [--evidence <ids>] [--log <text>] [--outside <paths>]`
-- needs a header naming its `doc=`; refuses (exit 2) while any unit line names
-  this checkout's repo, and a ticked or unknown unit. Refused beside another
-  unit while its own has no line (it exited), it writes
-  `work/scratch/record-<unit>.args`, so `taco wait` records it later and
-  never spawns it again; only when `work/scratch/yaml-<unit>.md` exists
-  or `--evidence` is given, else nothing is left pending. An executive or
+`taco record <unit> [--evidence <ids>] [--log <text>] [--outside <paths>] [--sid <id>]` · `taco record <unit> --again [--log "<why>"]` · `taco record --note "<text>"`
+- `--again`: the one way to run a recorded or pending unit again. Refused
+  (exit 2) while the unit is live; under the record's lock (held: `FAIL
+  record: a record of <unit> is running`, exit 1, nothing done). With the
+  unit's record pending and not landed: removes its args file and saved
+  YAML, commits nothing. With it landed and its disk step waiting on a live
+  unit: `the record of <unit> is still finishing: its disk step waits on
+  <unit>; --again after it lands`, exit 2, nothing done. With it landed (its
+  tail finished first) or recorded long since: a record of its own, its args
+  file `<unit> --again --at <stamp> [--log <why>]`, one commit by the writer
+  from HEAD's version (the tick back to `- [ ] \`evidence:\``, `- <date> ·
+  <unit> · run again[; <why>]`, a records line with verdict `AGAIN` and
+  `log` the why, the dropped run's line kept; subject `Step log: <unit> run
+  again`, trailer `Taco-Record: <unit>@<at> again`), then the tail (no
+  `cleared=`, `due=` or `base=`); a kill is finished by the retry. A row
+  unticked with nothing pending is refused (exit 2): the wait spawns it as it
+  stands. stdout `OK again <unit>: its record dropped; taco wait spawns it`
+  (with ` (commit=<sha>)` after a commit). The wait's next pass spawns the
+  row.
+- `--note`, alone: the executive's own step-log line `- <date> · <text>`,
+  one line, at the done line's place, committed alone by the record's writer
+  from HEAD's version (`Step log: <text cut at 60 characters>`, trailer
+  `Taco-Record: note@<at>`), so beside a live unit whose `Writes:` names the
+  doc its uncommitted edits stay out of it; the disk then gets the line
+  unless such a unit is live (its own `taco commit` of the doc, or the next
+  record after its exit, restores it); pushed. stdout `OK record --note
+  commit=<sha> · pushed <branch>[; the disk waits for <unit>, …]`. Exit 0 ·
+  1 a commit or push failed · 2 usage.
+- needs a header naming its `doc=`; refuses (exit 2) while the unit itself
+  is live (its line stands, its agent not gone) or a review is, and a ticked
+  or unknown unit. Beside another live unit it records: its commit is built
+  from HEAD's version, and its disk step waits while that unit's `Writes:`
+  names the doc. A unit with no `work/scratch/yaml-<unit>.md` and no
+  `--evidence` is refused and leaves nothing pending. An executive or
   developer row is refused with `<id> is the executive's row: tick it by hand
   in the close-out commit (ends.md §3; in a loop, loops.md §5)`.
 - the tick, ids only: the board run ids, decision ids and commit
@@ -1090,28 +1323,67 @@ spawned · 1 a step failed or it refused · 2 usage, nothing created.
   them, as `- [x] \`evidence:\` <id> · <id>…`. An all-digit or all-letter word
   is a sha only when it names one of those commits; the same holds for what
   clears a GREEN.
-- the done line after the last line of the Step log section: `-
-  <date> · <unit> · done at <sha>[ in <child>][; run=<id>][; resolved: <the YAML's
-  text>][; outside=<paths>][; <--log text>]`, `<sha>` the unit's last commit
-  in its own repo (a child-only unit's in the child, named ` in <child>`), else the first sha cited that is a commit there.
+- the done line after the step log section's last non-blank line (never
+  inside a fence or a wrapped entry): `- <date> · <unit> · done at <sha>[ in
+  <child>][; run=<id>][; findings=<n>][; outside=<paths>][; <--log text>]`,
+  `<sha>` the unit's last commit in its own repo (a child-only unit's in the
+  child, named ` in <child>`), else the first sha cited that is a commit
+  there; `run=` the newest of the cited runs and the board run logged for
+  that commit's tree.
+- the records line, one JSON line appended to the doc's records file (the
+  doc's path with `-implementation.md`, else `.md`, cut, then
+  `.records.jsonl`), its keys in this order: `v` (1), `unit`, `at`,
+  `verdict`, `sha`, `repo`, `session` (`--sid`), `commits`, `run`,
+  `evidence`, `findings` (`[{"what", "route"}]`, from the YAML's
+  `findings:` items `route <1-4>: <what>`), `resolved` (the YAML's text),
+  `outside`, `log`, `yaml` (the readiness YAML whole); a list is never null.
 - the phase's `Refresh:` line becomes `Refreshed: <date>` once each of its
   blocks is ticked; at a review point the header's `base=` (a
   child-only unit's `base-<child>=`) becomes the unit's commit.
-- commits the doc alone, `Step log: <unit> done at <sha>[ in <child>]; <next|none> next`,
-  pushes, sets `progress=`. The ledger is not touched.
+- commits the doc and its records file, `Step log: <unit> done at <sha>[ in <child>]; <next|none> next`,
+  pushes, sets `progress=`, and removes the saved YAML (the records line
+  keeps it). The ledger is not touched.
 - with the tick, the header's `cleared=` (absent is 0) is one up, and `due=` is
   set when this clear makes a review due (Driver, "The review and refresh").
-- stdout: `OK record <unit> commit=<sha> next=<unit|none>`, or `FAIL
-  commit|push: …`. Exit 0 · 1 · 2.
+- stdout: `OK record <unit> commit=<sha> next=<unit|none> · taco log <unit>`,
+  or `FAIL commit|push: …`. Exit 0 · 1 · 2.
+
+`taco log <unit>`
+- reads the header's doc's records file and prints each record of `<unit>`,
+  oldest first: `<unit> <verdict> at=<at> sha=<sha>[ repo=<repo>] run=<run>
+  evidence=<id>,<id>…` (a verdict of `""`, a record by `--evidence`, is
+  `-`); then the readiness YAML whole; then `subagent <type> <id> <t>` per
+  subagent stop (`SubagentStop`, kind `event`) in the unit's taco log, found
+  by `session` and the repo (none when either is gone). The log holds no
+  subagent's report.
+- `no record of <unit> in <file>` (an absent file too), or `FAIL <file>: line
+  <n> is not a records line` (bad JSON or an unknown `v`). Exit 0 printed · 1
+  no record or a bad line · 2 usage.
+
+`taco findings [<unit>]`
+- every finding of every record (or of `<unit>`'s), in file order: `<unit>#<n>
+  · route <r> · <what>`, `<n>` its place in that record's list, then `<k>
+  finding(s) in <m> record(s)`. An absent file prints `0 finding(s) in 0
+  record(s) (no <file>)`. Exit 0 printed · 1 a bad line (as `log`) · 2 usage.
 
 `taco end [--scope <prefix>-<run> | --child <key>] <agent> <pane>`
-- `/exit`, the wait, the pane close. It acts only on a session in this
-  checkout's scope, a loop's (`--scope`, from `main`) or a coordinated child's
-  idle session (`--child`, from `main`). It presses no key at a dialog, but
-  a session still on the folder-trust dialog takes enter on its default
-  "No, exit", then the wait and the pane close.
-- once ended, the session's runtime settings file goes (its sid from its
-  inventory line, or the header's for an executive).
+- a SIGTERM to the session's own process and, once it has exited (10 s at
+  most, the `SessionEnd` hook's timeout), the pane close, then a check that
+  the session is gone (herdr no longer knows the agent and its process has
+  exited, within 20 s). A pane closed while the session still ran killed its
+  `SessionEnd` hook before it wrote. It acts only on
+  a session in this checkout's scope, a loop's (`--scope`, from `main`) or a
+  coordinated child's idle session (`--child`, from `main`). It types
+  nothing into the pane, reads no screen and presses no key, so no dialog
+  stops it or takes its keys: a plan dialog is not approved, and a session
+  with background work ends with that work stopped. Claude Code still runs
+  its `SessionEnd` hooks and keeps the transcript, so `--resume` of the sid
+  works.
+- once ended, the session's runtime settings file goes (its sid read from
+  the session's own command line, else from its inventory line or the
+  header's for an executive), an architect's included, and so does the unit
+  line naming the agent (a review's line stays the review's), so no wait
+  reports a unit ended on purpose `GONE`.
 - stdout: `OK end <agent> pane=<pane>`, or `FAIL <step>: <why>`. Exit 0 ended ·
   1 a step failed or the session is out of scope · 2 usage, nothing sent.
 
@@ -1154,22 +1426,49 @@ spawned · 1 a step failed or it refused · 2 usage, nothing created.
   `--undo`), the sessions ended by `taco end --scope`, the worktrees, the run
   directory and the branches (local and on origin) removed, and the `loop`
   line deleted from the inventory. It refuses anything in the run directory
-  outside the layout, and stops at the first failed step.
+  outside the layout, and stops at the first failed step. The parent
+  worktree goes by `herdr worktree remove --workspace <ws>`, and by `git
+  worktree remove` when herdr answers `workspace_not_found` (the developer
+  closed the loop's workspace). `taco wait` runs it on `MERGED <run>`.
+- the run's close: last, the temp folder of every session whose taco log
+  names a root in the run directory goes, within `taco tidy`'s bounds read
+  in this checkout, with `taco tidy`'s line before the `OK` line.
 - `--undo` is for a failed start before any loop line: no MERGED check, `-D` for
   a branch never pushed; `--child <name>` (repeatable) names a `--child` the
   start was given, with `--undo` only.
 - stdout: `OK teardown <run>`, or `FAIL <step>: <why>` (exit 1); a usage
   error, a refusal or a missing tool, exit 2, nothing done.
 
+`taco tidy`
+- run by hand, from anywhere: removes the session temp folders under
+  `${XDG_CACHE_HOME:-~/.cache}/taco/tmp` that nothing in has changed for 10
+  days (the developer's age, systemd's own for `/tmp`). The bounds, each a
+  check, shared with `taco exit --end` and `taco teardown` (which skip the
+  age): a real folder named by a session id (not a link, not the shared
+  `claude-<uid>/` from before the per-session folders); no running process
+  has an env value or its cwd in it, or the session's id in its argv (a hand
+  start's env comes from its settings, which `/proc` does not show; read
+  from `/proc`); no inventory of the
+  project its taco log names (its children's and loops' too) holds the sid,
+  so a live, held or paused session keeps its files; no doc under that
+  project's `work/` (but `work/scratch/`) names the session (its id's first
+  eight characters). A folder no log names goes only when empty; one whose
+  project is gone stays.
+- stdout: one line, `tmp <dir>: removed <sid> (<size>), …; kept <sid>
+  (<why>), …[; <n> used within 10 days]`, `none` for an empty list, ten
+  names then `and <n> more`; a folder kept by its age alone is counted, not
+  named.
+  Exit 0 · 2 usage.
+
 `taco watch` is removed with `--skip` and `--seen`:
-`taco wait` reads the loops (Driver), each event once as new by the loop
-line's `<seen>`, and again while it stands.
+`taco wait` reads the loops (Driver), each event once by the loop
+line's `<seen>`.
 
 ### Corpus
 
-`taco describe --route <doc-key|file> | --span <id> | --ask <query> | --gaps [<file|dir>]`
-- exactly one of the four flags, and its argument (`--ask` takes one argument:
-  quote a phrase). Otherwise `taco describe: exactly one of --route, --span,
+`taco describe --route <doc-key|file> | --span <id> | --ask <words> | --gaps [<file|dir>]`
+- exactly one of the four flags, and its argument (`--ask` takes several
+  words, quoted or not). Otherwise `taco describe: exactly one of --route, --span,
   --ask, --gaps` or `taco describe: needs a target`, exit 2.
 - `--route`: a header line `<file> · <n> spans · corpus rev <n>`, then one line
   per span of the document: `  <id>  <file>:<line>  <load>  | skip: <skip>`.
@@ -1178,9 +1477,12 @@ line's `<seen>`, and again while it stands.
   the body. A stale span adds warning lines. No closing status line. An unknown
   span: `taco describe: no span `<id>` in docs/spec-lock.json`, exit 2.
 - `--ask`: per candidate in the lock, `docs/decisions.md` and
-  `work/ledger.md`, `<id> · span · <file>:<line>` and an indented `claim:`
-  line, then `status: <n> candidate(s) · located, not verified — read one with
-  taco describe --span <id>`. No hit: `no match for '<query>'` on stderr, exit 1.
+  `work/ledger.md` holding every word in any order, `<id> · span ·
+  <file>:<line>` and an indented `claim:` line, then `status: <n> candidate(s)
+  · located, not verified — read one with taco describe --span <id>`. Where
+  none holds every word, the candidates holding the most, more than half of
+  them, stand, the status naming `each holding <k> of the <n> words`. No hit:
+  `no match for '<words>'`, exit 1.
 - `--gaps`: one line per gap marker, `<file>:<line> <key> <text>`, then
   `status: <n> gap(s)`; default every file `docs/toc.md` lists.
 - where `project.json`'s `corpus` is a path (a child's link to its parent), it
@@ -1192,7 +1494,11 @@ line's `<seen>`, and again while it stands.
 - the one call after any corpus edit: it regenerates `docs/spec-lock.json`,
   resolves every citation (the corpus, plus `CLAUDE.md`, `harness-spec.md`,
   `docs/decisions.md` and the build order `project.json`'s `build_order` names,
-  where present) and runs the form gates.
+  where present) and runs the form gates. A heading cited by its quoted text
+  in a named file (`` `REFERENCE.md` section "<heading>" ``, or `§ "<heading>"`)
+  must be a heading of that file, read beside the citing file or at the
+  root: `quoted heading "<heading>" is no heading in <file>`; not in
+  `docs/decisions.md`, dated history, whose quoted heading may since have moved.
 - `--check` writes nothing; it is the board's `corpus` stage.
   `--refresh-mirrors` and `--retire` are the lock's two other modes, followed
   by the same checks.
@@ -1206,17 +1512,51 @@ line's `<seen>`, and again while it stands.
 
 ### Doc readers
 
+One reader reads a run doc for every command (`next`, `kickoff`, `exit`,
+`record`, `spawn`, `wait`):
+- a block is a `#### <id> <title>` heading outside a code fence, to its
+  first tick line (`- [ ] `, `- [x] `, `- [X] ` at column 0 outside a
+  fence) or the next `##`/`###` heading outside a fence. A fence hides
+  headings and tick lines only: a field inside one is still the block's.
+  A fence is CommonMark's: three or more backticks or tildes after at most
+  three spaces (a backtick run's info string holds no backtick, so inline
+  code that opens a line is none), closed by a bare run of its character
+  at least as long.
+- a field (`Tier:`, `Session:`, `Writes:`, `Done:`, `Tools:`) is read at a
+  line's start, as `Name:`, `- Name:` or `- **Name:**` (or `**Name:**`); a
+  line that starts with one carries more after ` · ` (`Tier: common ·
+  Entry: T.1 ticked.`). A field is one line; one mid-line is not read.
+  `Tier:` and `Session:` take their first word, stripped of backticks, bold,
+  `·` and a final `.` (`` - **Session:** `/settle`. `` reads `/settle`).
+- a template is a block whose id ends `.n`, `.k` or `.x` (`I.n`, `G.k`): the
+  form of its passes, each written as a block of its own (`#### I.1`). No
+  command names, starts or ticks it, and its `Entry:` is not read.
+- `Writes:` is a list: items split at `;` and `,` outside parentheses and
+  braces. A token (backticks, a trailing `.:` and `'s` stripped) is a path
+  when it holds a `/`, has a file extension or is a bare upper-case stem
+  (`README`); `this doc` is the doc; a token holding `<` and every other
+  word is a note. A path with `(…)` after it names the paths inside under
+  it (`../kid/ (a.go, tests)` names `../kid/a.go`; `tests` is a note), or,
+  with none inside, all of it. Brace lists expand (`src/{a,b}.ts`). A path
+  resolves from the doc's checkout (`../`, `~/`, absolute) and through
+  symlinks; one naming a repo root names everything in it.
+
 `taco kickoff <unit> [<doc>] [--cwd <root>] [--worktree]`
 - `<doc>` defaults to the header's `doc=`. Prints the kickoff: one sentence
   (the skill, the unit, the doc, the checkout and branch, the coordinator's
   name: `Session:` defaulted); the plan-first line when the tier's mode
   is `plan`; the commit sentence (the doc's `Commit prefix:`, by name, tick
-  nothing, the board after the last commit, not the next unit); the review
+  nothing, the full board's line on the last commit, `taco commit`'s
+  standing while the tree is unchanged since it, not the next unit); the review
   line (`Review base <base=>`, under `--cwd <child>` the header's
-  `base-<child>=`, else that checkout's HEAD, for a `(review point)` or `/settle` unit, else
-  "not a review point"); the readiness YAML's file, or, in a checkout without
+  `base-<child>=`, else that checkout's HEAD, for a `(review point)`, `/settle`
+  or merge unit `M-<run>`, else "not a review point"; in a child, a second
+  line asks for the verifier run `taco exit`'s `review` check reads); the readiness YAML's file, or, in a checkout without
   `.claude/skills/settle/references/readiness-report.md` (a child on its own
-  harness), its seven keys in the line itself; then the block verbatim.
+  harness), its seven keys in the line itself; the scratch place, the
+  unit's root's `work/scratch/`; then the block verbatim. The doc and each
+  harness file are named by a path that opens from the unit's root, the
+  block's `Session:` directory.
   What `CLAUDE.md` and spawn's appended prompt say is not repeated.
   `--cwd` and `--worktree` give the child and parallel variants.
 
@@ -1233,20 +1573,28 @@ line's `<seen>`, and again while it stands.
   line>\` …`); no unticked block's `Entry:` or `Depends on:` names a
   row after its own, which `taco next` would hold it behind forever
   (`FAIL <id> entry: \`<the line>\` names <row>, a row after <id>…`).
-- no gate in words in an unticked block (`FAIL <id> gate: \`<the line>\`
-  …: <the line to write>`): an `Entry:` or `Depends on:` gates only by this
-  doc's block ids, beside `ticked`, `signed off`, `none`, `nothing` and
-  `and`. It FAILs on a word written as an id that no block has (`W.16`,
-  `REF.R15`), on words and no id, and in a `Tier: deploy` block on any words
-  beside its ids; an `OPEN` line in a block FAILs, and so does one outside
-  every block that names a deploy unit. A non-deploy unit's words after its
-  ids pass: its ids hold it.
-- every unticked unit block: a `Writes:` line at column 0 or as a `-
-  **Writes:**` bullet, a `Done:` line, a tick line (`- [x]` or `- [X]` is
+- no gate in words in an unticked row (`FAIL <id> gate: \`<the line>\`
+  …: <the line to write>`), on every tier. An `Entry:` or `Depends on:`
+  clause runs to its first sentence end (`. ` or a final `.`), ` · ` or a
+  `**Name:**`, the words after it a note; its parts, split at `;`, `,` and
+  `and`, are each `none` (`none`, `nothing`, `signed off`), a row (`<id>
+  ticked` or `<id>`, a block of the doc, in backticks or brackets or not),
+  `ask <id> answered`, `run <run> merged` or `findings resolved`. Any other
+  part (an id no block has, words, an `or`) FAILs `\`<the line>\` holds
+  nothing taco reads: write \`Entry: <condition>; …\` with each condition
+  one of: <id> ticked, ask <id> answered, run <run> merged, findings
+  resolved, none`. An `OPEN` line in a block FAILs, and so does one outside
+  every block that names a deploy unit, and a `(hold: the developer)` row
+  (`write it \`(developer row)\``).
+- every unticked unit block: a line-start `Writes:` and `Done:`, a tick line (`- [x]` or `- [X]` is
   ticked), a `Tier:` that is a unit tier (smartest, smarter, common, quick,
-  deploy) and that `sessions` holds, a session name `<prefix>-<id>` of at
-  most 32 characters (`FAIL <id> name`); every backticked path existing from
-  the root, where a path is a token holding a `/` whose first part is
+  deploy) and that `sessions` holds, a `deploy` tier only where the unit's
+  repo's `CLAUDE.md` has a `Deploy:` line naming a command in backticks
+  other than `taco verify` (`FAIL <id> tier`, which spawn refuses too), a session name `<prefix>-<id>` of at
+  most 32 characters (`FAIL <id> name`); a `Session:` directory that
+  exists and is this doc's checkout or a `children` root (`FAIL <id>
+  session`); every backticked path existing from
+  the unit's root (that directory, else the doc's checkout), where a path is a token holding a `/` whose first part is
   a folder of this repo, off the `Writes:` and `Done:` lines and not a ref
   git resolves (`origin/main`, `os/exec` and a new file are not paths);
   each phase's last unit and every `/settle` unit marked `(review point)`, or
@@ -1263,30 +1611,49 @@ line's `<seen>`, and again while it stands.
   (ends.md: one live unit per repo, not one in all). A unit row (a
   non-blocking developer row skipped) is `NEXT <unit> tier=<t>` when no
   earlier unticked row writes a repo it writes (else `WAIT <unit>: after
-  <row>`), its `Entry:` and `Depends on:` rows (on the `Tier:` line or
-  their own, bare, bulleted or bold) are ticked whatever its repos (`WAIT
-  <unit>: Entry: <row> is not ticked`),
+  <row>`), its `Entry:` and `Depends on:` conditions (on the `Tier:` line or
+  their own, read as `kickoff --check` reads them) hold no more whatever its
+  repos: each row ticked (`WAIT <unit>: Entry: <row> is not ticked`), each
+  ask's `work/scratch/asks/<id>.md` in the doc's checkout holding a line
+  starting `answer ` (`WAIT <unit>: ask <id> is not answered`), each run's
+  row in the build order at `origin/main` reading `closed` (`WAIT <unit>:
+  run <run> is not merged`), and for `findings resolved` no line `F<n> ·
+  <what> · route 1|2 · <outcome>` (bulleted or not, its wrap read with it)
+  whose outcome is missing or starts with `open` or `queued` (any other
+  outcome has closed it), and whose outcome's first row id (`queued for C.2`)
+  is not a ticked row, so a finding closes where the unit it is routed to is
+  recorded (`WAIT <unit>: findings F<n>, … are open`); no
+  unanswered ask's first line `ask <id> … blocks=<ids>` names it (`WAIT
+  <unit>: ask <id> is not answered`);
   so are the rows a `Serial:` line puts before it (`WAIT <unit>: Serial: <row>
   is not ticked`), and no live line holds one of its
-  repos (`WAIT <unit>: unit <u> is live in <repo>`). An `Entry:` id may stand
-  in backticks or brackets. Its repos: this one and each repo its
-  `Writes:` names by `../`, a `children` root by its basename however many
-  folders up; a child-only unit's, the child alone,
-  printed `NEXT <unit> tier=<t> cwd=<child root>`. A unit is child-only when
-  every token of its `Writes:` is a path (one holding a `/`, a file
-  extension, or a bare upper-case stem) in one `children` repo
-  (`../<child>…`, `~/…` or absolute), or a relative path in the parentheses
-  after one (`../kid (main.go, README.md)`). Any other word (prose such as
-  "this doc" or "src" may name this repo), a path here or elsewhere, or a
-  second child keeps it a parent unit: a false parent verdict only
-  serializes. The first unticked row may instead be `CLOSEOUT <id>` for an
-  executive row, `HUMAN <id>` for a blocking developer row, `GROUP <ids>`
+  repos (`WAIT <unit>: unit <u> is live in <repo>`). A unit with a
+  `work/scratch/record-<unit>.args` is `WAIT <unit>: its record is pending:
+  taco wait finishes it, or taco record <unit> --again`, as the wait skips
+  it (`taco status` prints the same line); a ticked row whose args file is a
+  run again's is that unit's pending row, not done. A template is no row,
+  and each unticked hold row (`(hold: <who>)` in its heading) is `AWAIT
+  <row>: <who>`, holding only the rows whose `Entry:` names it. Its repos: this one and
+  each repo a path of its `Writes:` list lies in, a `children` repo by its
+  name however many folders up; a child-only unit's, the child alone,
+  printed `NEXT <unit> tier=<t> cwd=<child root>`. The unit's root is its
+  `Session:` directory when the block names one (this checkout or a
+  `children` root; `Writes:` then resolves from it), else the child it is
+  child-only in, else this checkout. A unit is child-only when
+  every path of its `Writes:` list lies in one `children` repo and no note
+  stands in it (`../kid (main.go, README.md)`). A note word, a path here
+  (`this doc` among them) or elsewhere, or a second child keeps it a parent
+  unit: a false parent verdict only serializes. The first unticked row may instead be `CLOSEOUT <id>` for the
+  doc's last executive row (`(the executive)`, `(the executive;` or
+  `(the executive,`), `ACT <id>` for an executive row before it,
+  `HUMAN <id>` for a blocking developer row (`(developer row…)` or
+  `(…the developer's row…)`, or a block whose `Session:` is the developer;
+  `non-blocking` in its heading skips it), `GROUP <ids>`
   when a `Parallel:` line names it and every id it names is a block of the
   doc (`Parallel: none.` is no group). Such a row, first or later, holds every
-  row after it (`WAIT <unit>: after <that row>`). A unit that would be
+  row after it (`WAIT <unit>: after <that row>`). A row that would be
   `NEXT` but for a gate in words is `HOLD <unit>: <kickoff --check's gate
-  FAIL text>`: any tier for an id no block has or an `OPEN` line in its
-  block, and a `deploy` unit for every gate FAIL.
+  FAIL text>`, on every tier. Exit 1 when every line is `WAIT` or `AWAIT`.
 - `--run`: `## Runs` of `build_order`, read by header name, columns in any
   order (one reader, also start-loop's row check and wait's loop start):
   `START <run> loop` or `START <run> serial` (its brief's Entry line carries
@@ -1335,7 +1702,7 @@ line's `<seen>`, and again while it stands.
   agent exists after a failed step. A fresh spawn removes the unit's
   `yaml-`, `event-` and `record-` files, and `taco record` removes the YAML
   after its OK.
-- every age (the dialog's 60 s, the gate's 10 s, the 15 minutes, `STUCK`'s
+- every age (a herdr-only dialog's 60 s, the gate's 10 s, a subagent dialog's 15 minutes, `STUCK`'s
   three hours, `no_progress_hours`) loses each suspend that came after it
   began: a gap of more than 30 s between the wait's wall and monotonic
   clocks, dated from its earliest possible resume; an age begun after the
@@ -1348,7 +1715,15 @@ line's `<seen>`, and again while it stands.
   prints `RESUMED <name> reset=<ts>: your usage limit has reset: taco wait`.
   When that `StopFailure` comes with no wait live, the log hook starts `taco
   wait --wake` detached, which holds the same way and then prompts the
-  executive that line.
+  executive that line; it ends early only once the header's sid is no
+  longer the held session's (a new executive's first wait), so a failed
+  hand-off's restore, which makes the held session the driver again, keeps
+  it holding. Under an account launcher (Which Claude account,
+  above), while another account than the executive's own is the active one,
+  the wait prints once, and ends, `HELD <name> account=<a> reset=<ts>
+  active=<b>: … (sid=<sid>) …`: the developer moves the run onto the active
+  account by `taco spawn move executive` from another pane, or it waits for
+  the reset.
 - each pass, every 2 s: its own state (a ticked unit whose session herdr
   reports gone loses its line; a `kickoff-*` or `baseline-*` with no line
   goes, and a kickoff of one of the doc's units in a child's kickoff dir that
@@ -1371,32 +1746,55 @@ line's `<seen>`, and again while it stands.
     same message size, the one just before it; or none after 10 s)
     whose last message, as that gate read it (its `verdict`, and the
     `yaml-<unit>.md` or `last-<unit>.md` it saved, never the
-    transcript), is a readiness YAML, `verdict: GREEN`, no `blocked_on:`,
-    `deferred:` or `unassessed:` that says something (`none`, `n/a`, `-`,
-    `[]` say nothing), and an id in `checks:` or `resolved:`: `taco
-    exit <unit> --end --record`, then on. A FAIL is `EXIT <unit>` and the
-    FAIL lines;
+    transcript), is a readiness YAML, `verdict: GREEN`, no `blocked_on:` or
+    `deferred:` that says something (`none`, `n/a`, `-`, `[]` say nothing),
+    and an id in `checks:` or `resolved:`: `taco exit <unit> --end
+    --record`, then on; when its `findings:` lists any, after the record,
+    `FINDINGS <unit> <n>: route each by ends.md §2 into §4.3; taco findings
+    <unit>; then taco wait` and one `- <item>` line per finding, and the
+    wait returns. An `unassessed:` asks for nothing: it clears too, and
+    `taco record` carries it into the done line (`; unassessed: …`). A
+    FAIL is `EXIT <unit>` and the FAIL lines;
   - any other YAML: `VERDICT <unit> <verdict> yaml=work/scratch/yaml-<unit>.md`
     and the YAML; no YAML: `IDLE <unit>` and the message's last 20 lines.
-    A Stop whose `n.background_tasks` is above 2 (the list's JSON size: 2 is
-    `[]`, one task ≈150) holds its `VERDICT` or `IDLE` for 15 minutes from
-    the Stop while the task may still wake the unit (a unit's
-    verifier or test run woke it within 668 s in every logged case), then it
-    comes, unless the main session acted past it;
-  - `PermissionRequest` ExitPlanMode: `PLAN <unit> plan=<newest file in
-    work/scratch/plans> redirects=<n>`, `<n>` the session's earlier
+    A Stop beside a background task still running (its record's `f.tasks`,
+    each task's `id` and `status`, has one `running`; a record from before
+    `f.tasks` is read by `n.background_tasks` above 2, the list's JSON size)
+    holds its `IDLE`, with no cap, until the main session acts past it: the
+    task's end wakes the session with a `<task-notification>` prompt. A
+    task Claude Code moved to the background from a Bash call not asked to
+    run there (its timeout: a Bash PostToolUse before the Stop whose
+    `f.moved` is the task's id) holds nothing: `IDLE <unit> ended its turn
+    on <id> (<command>), a command Claude Code moved to the background`, at
+    once, `<command>` that call's `text`, so a foreground command that never
+    returns cannot hide its unit (ship F8). A `VERDICT` or a clear beside it
+    comes at once. The stall clock below is the backstop;
+  - `PermissionRequest` ExitPlanMode: `PLAN <unit> plan=<file>
+    redirects=<n>`, `<file>` the plan file the request names (its record's
+    `text`, from `planFilePath`; `-` for a record that names none), never
+    the newest file on disk, followed by ` stale` when the plan the dialog
+    carries (its record's `f.plan_sum`) is not that file's text (a plan
+    Write sent in one batch with ExitPlanMode: the dialog holds the previous
+    plan), whose act is to redirect the unit to send ExitPlanMode again,
+    alone; `<n>` the session's earlier
     ExitPlanMode requests since its last approved one (a `PostToolUse`),
     each a redirect, written to the line's
     `<redirects>` (a resume keeps it); at 3, `STUCK <unit> 3 plan redirects`
-    with STUCK's act; any other still open after 60 s: `DIALOG
-    <unit> <tool>`; a unit at phase `work` with nothing logged past its
+    with STUCK's act; any other that `taco hook permit` did not allow (its
+    record of the same agent, tool and `req` within 10 s): `DIALOG <unit>
+    <tool>` at once (2 s after the request, so permit's record can land),
+    whatever herdr reads, and the line below it what is asked, the record's
+    `text` (the command, or the path); a unit at phase `work` with nothing logged past its
     cursor whose pane herdr reads `blocked` for 60 s (a dialog that logs no
     `PermissionRequest`: the usage-limit menu, "Background work is running";
     the line holds `blk:<first read>`; not while a subagent's request is
-    open): `DIALOG <unit> herdr`;
-  - a subagent's `PermissionRequest` (an `aid`) still open after 60 s, whatever
-    the main session did since, a held Stop included: `DIALOG <unit> <tool>`,
-    when nothing else of the unit is an event. It is open until a
+    open): `DIALOG <unit> herdr`, whose act says it was read from the
+    screen alone;
+  - a subagent's `PermissionRequest` (an `aid`) that permit did not allow,
+    still open 2 s on, whatever the main session did since, a held Stop
+    included: `DIALOG <unit> <tool>` and the line naming what is asked,
+    when nothing else of the unit is an event but an `IDLE`, which waits
+    for it (the Stop is read again once it is answered). It is open until a
     `PostToolUse`, `PostToolUseFailure` or `PermissionDenied` of its call (the
     `tuid` of the same subagent's `PreToolUse` of the same tool, text and input
     size before it; with none, any later record of that subagent), that
@@ -1404,21 +1802,70 @@ line's `<seen>`, and again while it stands.
     task, or the session's end or restart. It leaves the line's phase and cursor alone: `work/scratch/event-<unit>-ask.md`
     holds the last one reported, and while one is open it is printed again
     15 minutes after the last print, whatever herdr reads. A clear waits for
-    it to close (the end's `/exit` would answer it unread);
+    it to close (the end would close it unread);
   - `StopFailure` for the usage limit: the line holds `hold:<reset + 5
     min>`, no `NEXT` spawns (records, session rows, other units and loop
-    events go on), then `RESUMED <unit> reset=<ts>` (a notice
-    naming no reset is `IDLE <unit> usage limit, reset unknown …` at once);
+    events go on); at the reset the line goes back to `work` and the wait
+    prints `OK resumed <unit> reset=<ts>` and goes on, no event, since the
+    session goes on by itself (a notice naming no reset is `IDLE <unit> usage limit, reset unknown …` at once).
+    The hold is the account's the line keeps: while another account is the
+    active one, spawns go on (on that account) and the unit is `HELD <unit>
+    account=<a> reset=<ts> active=<b>`, once (the line holds `held:<reset +
+    5 min>`), whose act is `taco spawn <unit> --resume <sid>`: a resume of a
+    unit at `hold:` or `held:` ends its live session first (`OK end`),
+    keeping its line, then resumes it with its baseline on the active
+    account. Its account active again, the line holds `hold:` and spawns
+    wait again; at the reset, `OK resumed`. A line that keeps no account holds
+    as before;
   - `SessionEnd`, or herdr reports the agent gone: `GONE <unit> sid=<sid>`
     (a session nameless after a herdr restart is renamed first, Run above; two
     on one title are `ERROR herdr: … agent_duplicate …`, never `GONE`);
-  - ten failed tool calls running (`PostToolUseFailure`, `PermissionDenied`,
-    a hook's deny): `STUCK <unit> 10 failed tool calls running`; three hours
-    since the later of its start and its checkout's last commit: `STUCK
-    <unit> no commit for 3h0m0s`.
+  - ten failed tool calls running in one agent (`PostToolUseFailure`,
+    `PermissionDenied`, a hook's deny; the main session and each subagent
+    counted apart, each reset by its own next `PostToolUse`): `STUCK <unit>
+    10 failed tool calls running`; three hours
+    since the latest of its start, its checkout's last commit and its taco
+    log's last record that is no `ConfigChange`: `STUCK <unit> no commit and
+    no logged act for 3h0m0s`;
+  - a crossing of `long_unit`'s lines (`.claude/project.json`, `{"ctx":
+    <tokens>, "hours": <h>}`, absent `{"ctx": 200000, "hours": 3}`; a line 0
+    or absent from the object is off, `0` turns LONG off): `LONG <unit>
+    ctx=<tokens> age=<d>`, once per line crossed per session (marked in
+    `work/scratch/event-<unit>-long.md`). `ctx` is the last `tokens` record's;
+    when the session has acted since it (a long single turn logs none until
+    its Stop), the transcript's last usage. `age` is since the line's start.
+    A warning, never a stop: the phase stays `work`; its act is the
+    executive's call with the plan open (hand the rest to a fresh session,
+    split the remaining work into new units, or let it run), a step-log line.
+  The act texts of `LONG`, `VERDICT` and `IDLE` add the new-unit default
+  (`; new work beyond the unit's step is a new unit in the doc, unless you
+  judge otherwise and say why in a step-log line`) while `new_unit_default`
+  (`.claude/project.json`, bool, absent true) is not false.
   A session with no taco log is read through herdr: `blocked` is `DIALOG
-  <unit> herdr`; `idle` or `done`, its transcript as above, else the
+  <unit> herdr` (read from the screen); `idle` or `done`, its transcript as above, else the
   verdict line on its screen.
+  A headless unit (its tier's `sessions.<tier>.headless`; its stream
+  kept at `work/scratch/stream-<unit>.jsonl`) is read from its taco log and
+  that stream alone, never herdr's `agent_status`: its Stop is told only once
+  the run's `SessionEnd` follows it (each `claude -p` is one process, kept
+  alive by a live background task, whose end wakes a new turn; until then no
+  event), at the cursor past that `SessionEnd`, which moves past nothing;
+  a `SessionEnd` with no Stop before it (the run killed) is `GONE`. A
+  `StopFailure` is told the same way, at its `SessionEnd`; a usage limit
+  holds nothing (the process is gone): `IDLE <unit> usage limit, reset <ts>:
+  its run has ended; send it back after the reset`. `LONG`'s hand-off to a
+  headless unit waits for the run's end the wait tells. It has
+  no `DIALOG` (the client denies what permit does not allow): a
+  `PermissionRequest` of the run that permit did not allow and that a
+  `result` line of the stream names in `permission_denials` makes the turn's
+  end `DENIED <unit> <tools>`, a line per denial (`<tool> <what it asked>`)
+  and the turn's text below it, unless the turn is a clear; a guard hook's
+  deny, listed there with no request, is not one. Every act line that
+  prompts it (`VERDICT`'s and `IDLE`'s answer, `EXIT`, `DENIED`, `LONG`'s
+  hand-off) names its send-back in place of `herdr agent prompt`: write the
+  text to `work/scratch/prompt-<unit>.md`, then `herdr pane run <pane> "sh
+  <root>/work/scratch/stream-<unit>.sh"` (`claude -p --resume <sid>` with
+  the start's flags, the prompt read from that file).
   A Stop counts as moved past only by the main session acting: a
   subagent's or background task's event (`SubagentStart`, `SubagentStop`,
   `TaskCompleted`, any record with an `aid`) does not hide it. A unit
@@ -1438,30 +1885,36 @@ line's `<seen>`, and again while it stands.
   marker commit).
 - then what `taco next` calls startable: `NEXT` is spawned (`OK spawn …`),
   a `cwd=` one in that child's checkout (`--cwd`, its line's repo the
-  child's, its exit checks run there);
-  `CLOSEOUT`, `HUMAN`, `GROUP` and `HOLD` are events, each once (the header's
-  `seen=`, a row's key its words joined with `+` for a comma) while a
-  unit line or a loop line stands; when the pass ends with
-  neither (no spawn, no loop started), nothing wait watches can change, so
-  the row is reported at once whatever `seen=` holds.
-- no standing event is silent: a pass that fires
-  nothing prints again the first standing event whose state still holds,
-  with its saved text, so a wait re-armed without acting costs one turn, not
-  the TIMEOUT. For units (each event's line and text kept in
-  `work/scratch/event-<unit>.md`), while the line's phase still holds it,
-  that is no acting record past its cursor in the taco log (never the
-  transcript's mtime, nor an `idle_prompt` Notification or an away summary's
-  `aid` SubagentStop): `VERDICT`, `IDLE` and `EXIT` with the pane idle or
-  done (an `IDLE` whose unit's last Stop shows a background task only 15
-  minutes after the event file's last print); `DIALOG` and `PLAN` with it blocked or done; `GONE` with it not
-  working or blocked; `STUCK` while still stalled. Then, with no unit of this
-  checkout live, the loops': `ASK` while unanswered; `READY` while every
-  reported pull request stands at the same heads (and the loop idle;
-  `work/scratch/ready-<run>.md` keeps its line); `MERGED` until the loop's
-  teardown drops its line; `GONE` while not live; `BLOCKED` while blocked. Then the session row, with nothing live.
+  child's, its exit checks run there); a merge-in unit (its title `Merge
+  origin/main …`, loops.md §3) whose checkout and each child checkout sit
+  on a pushed branch, level with it, that already holds `origin/main`
+  (after a fetch) is not spawned but recorded (`taco record <unit>
+  --evidence <origin/main sha> <head sha>`, its done line saying nothing
+  to merge): record's `OK` line (V126);
+  `CLOSEOUT`, `ACT`, `HUMAN`, `GROUP` and `HOLD` are events, each once (the header's
+  `seen=`, a row's key its words joined with `+` for a comma).
+- one rule for every event kind (V98): an event printed to this executive
+  is not printed again until its state changes (a unit acts, which a
+  `ConfigChange`, another process writing a settings file, is not; an ask is
+  answered, a new head that is not log-only, a loop back in herdr), and no
+  event ends a pass before the later units' and loops' events are read. A
+  re-armed wait over an event not acted on stays silent to the TIMEOUT.
+  Two state changes tell one again: a `READY` told beside a unit of this
+  checkout live is told once more when none is (`defer:<key>` in the
+  loop's `<seen>`); and an executive other than the one told last
+  (`work/scratch/told.md` names it) has, at its first pass, every unit
+  event still standing printed at once (its text kept in
+  `work/scratch/event-<unit>.md`: `VERDICT`, `IDLE`, `EXIT` and `DENIED` with the
+  pane idle or done; `DIALOG` and `PLAN` with it blocked or done; `GONE`
+  with it not working or blocked; `STUCK` while stalled), and the rows',
+  loops' and `ALLWAIT`'s marks cleared, so each is told to it once.
+- then, with no unit of this checkout live, a startable row is started
+  before the loops are read (V95: no `ALLWAIT` while `taco next --run`
+  names a `START` the wait can start); the loop it started is read the
+  next pass.
 - then each loop, its line `loop <run> <ws>
   <run dir> <children|-> <seen|->`, `<seen>` the keys already reported, so
-  each event is reported once as new (and again while it stands, above):
+  each event is reported once:
   - `ASK <run> <ask id> <path>`: an ask in the loop's
     `work/scratch/asks/` with no `answer` line (`ask:<id>`);
   - `READY <run> <repo>#<n>@<sha7>… merge-tree <repo>=<verdict>…`: every
@@ -1469,19 +1922,52 @@ line's `<seen>`, and again while it stands.
     merged (`gh pr list`), one open at least (a repo with no pull request
     whose `run/<run>` holds no commit beyond `origin/main` is unchanged and
     skipped, as teardown reads it), and some head not yet reported (`ready:<repo>#<n>@<sha7>`,
-    so a send-back's new push is a new `READY`), once the loop's session is
+    so a send-back's new push is a new `READY`; a head past the reported
+    one by `work/` files alone, a log commit, is not), once the loop's session is
     idle: herdr `idle` or `done`, no unit line in its own inventory, no
-    `NEXT` row in its doc's `taco next` (between a clear and its spawn),
+    `NEXT` row in its doc's `taco next` (between a clear and its spawn) and
+    no `AWAIT` row (that loop waits on the hold's `<who>`, not the
+    developer, so it is out of `ALLWAIT` too),
     and no session its `handoff=` names `working` or `blocked` in herdr (loops.md
     §6's merge condition; an idle kick-off architect stands for
     nothing, and the loop's own wait ends it), so the merge units start
     from the event alone. The verdict is `git
     merge-tree`'s, read-only, of the head into `origin/main` after a fetch:
     `clean`, the conflicted paths comma-joined, or `merged`. A `gh` answer
-    is kept 30 s per run in the process;
-  - `MERGED <run>: taco teardown <run>, then taco wait`: every changed
-    repo's pull request merged, the loop idle as for `READY` (`merged:<run>`; from then
-    on no `gh` call for that loop, and it is out of `ALLWAIT`);
+    is kept 30 s per run in the process. A failed `gh pr list` or `git
+    fetch` (a passing network fault) is tried once more in the pass; still
+    failing, that loop is skipped for the pass, no event, and tried again on
+    the next, and only one that has failed for 10 minutes running is the
+    `ERROR`. A `.claude/project.json` read with no `prefix` while a unit
+    of this checkout is live (a merge unit merging or syncing it) skips the
+    loops for the pass; with none live it is the `ERROR loop <run>: …`.
+    The wait makes `READY`'s act itself (loops.md §6, D5): with every
+    verdict `clean` or `merged`, on `main`, no unit line here, no usage or
+    merge hold, no review due, the checkout clean, and no `M-<run>` block in
+    the doc, it adds the `M-<run>` block after the doc's last unit block,
+    with a step-log line, commits the doc by path (`Step log: M-<run> added
+    on READY <run> (taco wait)`), pushes `main` and spawns it: spawn's `OK`
+    line, then `OK merge-unit <run> M-<run> commit=<sha>`, and the wait goes
+    on. Any other state is the event, its act naming it: `a conflicted
+    verdict: send it back by loops.md §7`; `a unit is live here; the wait
+    starts M-<run> once none is`; else the state (not on main, held, a
+    review due, not clean, the block already in the doc) and `start its
+    merge unit M-<run> by loops.md §6`. A failed write, commit, push or
+    spawn prints `FAIL merge-unit <step>: <why>` before the event; a block
+    committed whose spawn failed is then a row `taco next` names, spawned
+    as any;
+  - `MERGED <run>`: every changed repo's pull request merged, the loop idle
+    as for `READY` (`merged:<run>`; from then on no `gh` call for that loop,
+    and it is out of `ALLWAIT`). Told beside a unit of this checkout live,
+    it is `MERGED <run>: a unit is live here; the wait tears it down once
+    none is` (`defer:merged:<run>`, no `gh` call while a unit is live) and
+    read again once none is. With none live, no merge hold, and `main`
+    clean and level with `origin/main` after a fetch (the sync pushed), the
+    wait runs `taco teardown <run>` and commits and pushes an empty record
+    commit `Ledger: loop <run> merged and removed`: teardown's `OK teardown
+    <run>`, then `OK record Ledger: … commit=<sha>`, and the wait goes on.
+    Any other state, or teardown's `FAIL` line (printed first), is the
+    event, its act the teardown by loops.md §8;
   - `GONE <run> <name>`: the loop's current session (its inventory header's
     name, else `<prefix>-<run>-architect`) and every `handoff=` name absent
     from herdr (`gone:<name>`, dropped when it is back);
@@ -1499,45 +1985,61 @@ line's `<seen>`, and again while it stands.
     build order's How to use and the run's brief delegate no sign-off (a
     delegated one is its architect's, so that loop waits on no developer,
     unless the loop tree's last `stop-gate.log` line is an `exempt:
-    needs-human` stop, which is `question-or-stop`)
-    (`wait:<name>`, dropped when it moves).
-  With no unit line here, on the home branch (`main`, never a loop's
+    needs-human` stop, which is `question-or-stop`). Told once per set of
+    loops and reasons (V96: the line told is kept in
+    `work/scratch/allwait.md`; a loop that works and settles back to the
+    same wait makes no new one).
+  The start (above): with no unit line here, on the home branch (`main`, never a loop's
   `run/<run>`), the first row `taco next --run` calls `START` whose
   brief's `**Entry:**` line carries no `serial` mark is started by `taco
   start-loop <run> <header name> [--child <child cell>]…` while fewer than
   three loops run (`OK row …`, `OK start-loop …`).
 - **The review and refresh.** A long run's executive drifts, so a fresh
-  architect reviews the run and hands it to a fresh executive. What makes one
+  architect reviews the run and hands it to a fresh executive. It checks the
+  run's records for three drifts and acts on each one found
+  (`skills/architect/references/review-and-refresh.md` §3): micro-goals the
+  run made up, the executive's own fix among them (back to the done path);
+  patch churn on the same few files (the cause named once, one session given
+  it); tests skipped or worked around (a useless test removed). What makes one
   due is the header's `due=`: `count`, `taco record`'s when `cleared=` is at
   `refresh_units` (`.claude/project.json`; absent 20, 0 off, which turns off
   the count alone) and the recorded unit's phase has none or more than five
   unticked units left (with one to five left it comes at that phase's end);
   `phase`, `taco record`'s when a phase carrying `Refresh:` has no unit left
-  unticked; `asked`, `taco wait --refresh`'s, which marks it beside the live wait
+  unticked; `context`, `taco wait`'s when the executive's last context (its
+  log's last `tokens` record's `ctx`, or its transcript's last usage when it
+  has acted since) is at `refresh_context` (`.claude/project.json`; absent
+  200000, 0 off, which turns off the context alone; a claim drops it as it
+  drops `count`); `asked`, `taco wait --refresh`'s, which marks it beside the live wait
   and returns (`OK refresh asked: …`; `FAIL refresh: …` with nothing left to
   review). A fresh executive's header starts at `cleared=0` with no `due=`; a
   claim resets the count, a `count` due and `reviews=`. What is left to
   review: a unit of the doc to spawn, a loop line, or, for a conductor
   (doc `work/ledger.md`), a build order row `planned`.
   - while one is due and something is left to review, a pass spawns no unit, starts
-    no loop and reports no `CLOSEOUT`, `HUMAN`, `GROUP` or `HOLD`; at zero unit lines,
+    no loop and reports no `CLOSEOUT`, `ACT`, `HUMAN`, `GROUP` or `HOLD`; at zero unit lines,
     no record pending and no usage or merge hold, it runs `taco spawn refresh
-    architect <doc>` and prints once `REFRESH <name> pane=<p> (<due>): …`: act
-    on nothing, answer the architect, run `taco wait` again, end the turn.
+    architect <doc>`, prints once `OK refresh <name> pane=<p> (<due>): …`
+    (act on nothing; answer what the architect asks) and goes on watching
+    the review: no turn of the executive's for a re-arm.
   - while the `review` line stands a pass reads that session alone, as a
     unit's, and no row or loop event is reported: the new executive's first
     wait reports them. `GONE`, `IDLE` (a GREEN too), `DIALOG`, `PLAN` and
-    `STUCK review …` come as a unit's do, again while they stand, each ending
+    `STUCK review …` come as a unit's do but, unlike a unit's, again while they stand, each ending
     with `taco spawn refresh architect <doc>` (the one restart) or, once the
     header's `reviews=` is 2, `taco spawn refresh executive <doc>` (no
-    review); a subagent's `DIALOG` ends with the pane to read and answer. A
+    review); a `DIALOG`, the main session's too, ends with the pane to read
+    and answer, never a failed review, and a restart does not refuse a
+    review whose log still holds it at a dialog though herdr reads it
+    `working` (a background agent's rule hides the dialog from herdr). A
     start that fails or is refused is `ERROR refresh: …`, tried once more. A usage
     limit holds the review (an hour when the notice names no reset), then
     `RESUMED review …` with the prompt that sends it on. No `STALL` comes.
   - once the header names another session, the old wait drives nothing (and
     holds through that session's usage limit): it holds the lock and watches the new executive (`GONE`, `DIALOG`, `IDLE` or
     `STUCK <name> …`, from three minutes after the hand-off) until that one's
-    first wait drops `takeover=` and takes the lock, waiting up to 30 s for it;
+    first wait drops `takeover=` and takes the lock, waiting up to 30 s for it
+    (a first wait that does not get it puts `takeover=` back and fails);
     then `OK refreshed: <name> drives this run: …`. The old executive's wait,
     run again before that, only watches too.
 - stdout: `OK …` for each thing done (spawn, end, exit, record), then the
@@ -1547,15 +2049,21 @@ line's `<seen>`, and again while it stands.
   <unit> --resume <sid>`; `STUCK`: `taco end <name> <pane>`, then `taco spawn
   <unit> <one tier up>`, or the split at `smartest`; both with `--cwd
   <child>` for a child-only unit and `--worktree` for a group member;
-  `RESUMED`: nothing;
   `ALLWAIT`: tell the developer once what each loop waits for, then `taco
   wait`; `HUMAN`: the same while a unit, loop or merge hold line stands,
-  else the `taco stop needs-human "…"` line; `HOLD`: the
-  line to write, then commit the doc and `taco wait`; an
-  `agent_duplicate` `ERROR`: the pane to close), else the reference and the
+  else the `taco stop needs-human "…"` line; `ACT`: do it by its block,
+  then `taco record <id>`, then `taco wait`; `HOLD`: the
+  line to write, then commit the doc and `taco wait`; `AWAIT` is no event
+  and takes no stop: the wait keeps waiting, and the executive ticks the
+  hold row by `taco record` once its `<who>` acts; an
+  `agent_duplicate` `ERROR`: the pane to close; a `DIALOG`: the row judged
+  by units.md §1, then `herdr agent send-keys <name> <its digit>`, a No row
+  followed by `herdr agent prompt <name> "<the alternative>"`; an `ASK`:
+  routed by the doc's triage (loops.md §6), a child fix being a
+  `C-<run>-<ask id>` unit on `main`, the sync `S-<run>-<ask id>`, then
+  `herdr agent prompt` to the loop's executive with the child sha), else the reference and the
   session's herdr name (`VERDICT`, also the clear after an accepted
-  judgement: `taco exit <unit> --end`, then `taco record <unit> --log
-  "<the call>"`). Every row ticked prints `WAIT -: every row is ticked:
+  judgement: `taco exit <unit> --end --record --log "<the call>"`). Every row ticked prints `WAIT -: every row is ticked:
   stop; nothing left to drive`. At `--timeout` (default 3,300 s, under
   the executive's one-hour prompt cache, so the wake reads the cache and
   does not write it again; under Claude Code's two-hour cap on a background
@@ -1570,11 +2078,20 @@ line's `<seen>`, and again while it stands.
   needed a session; run taco wait again`. `KILLED: the wait was stopped; run taco wait
   again` on SIGTERM, SIGINT or SIGHUP. `STALL: no row can start: <the
   WAIT lines>: taco stop needs-human "no row can start: <these WAIT lines>"` at once when no unit is live, no loop line stands, no record
-  is pending and every row WAITs. Exit 0 an event · 1 the
-  timeout, `KILLED`, `STALL` or `ERROR
-  <what>: <msg>` (a spawn, record, start-loop, `gh` or `git` call that
-  failed) · 2 usage, no header, or every row ticked with no unit or loop
-  line left.
+  is pending and every row WAITs on another row or on open findings, whose
+  act is then `route each open finding to a unit, or set its outcome
+  (ends.md), then taco wait` (one held on an ask or a run's merge waits on
+  what the wait hears, and while a unit is
+  held on a run's merge the wait fetches `origin` at most once a minute).
+  `TIMEOUT` stays an end for the prompt cache's price alone: its re-arm
+  reads the executive's cache before it expires, where a wake after it
+  would write the whole context again; while an `ALLWAIT` stands (every
+  loop waits on the developer) and no unit of the checkout is live, a
+  conductor's wait has no `TIMEOUT`: only a loop that moves ends it. Exit 0 an event, `TIMEOUT`, or
+  every row ticked with no unit or loop line left (normal ends, which
+  Claude Code would otherwise report as a failed task) · 1 `KILLED`,
+  `STALL` or `ERROR <what>: <msg>` (a spawn, record, start-loop, `gh` or
+  `git` call that failed) · 2 usage or no header.
 
 `taco hold <project> [--release] [--timeout <s>]`
 - A conductor's merge unit holds the spawns of a child that runs its own
@@ -1627,8 +2144,14 @@ line's `<seen>`, and again while it stands.
 `taco status`
 - the header; `wait pid=<pid>: …` while a `taco wait` holds its lock;
   `cleared=<n>/<N>`, `<N>` being `refresh_units` (0 off);
-  per unit line `<unit> <agent> pane=<p> age=<d> last=<phase>`,
-  with ` STUCK: …` past the three hours and ` GONE: …` when herdr reports it
+  per unit line `<unit> <agent> pane=<p> age=<d> last=<phase> commits=<n>
+  act=<d>` (`commits=`: the commits in its checkout whose subject is
+  `<PREFIX> <unit>: `, across resumes, printed under a doc's prefix; `act=`:
+  the age of its last act, STUCK's clock; a `paused` line prints neither); a line at
+  `work` is read as the wait reads it (its log past the cursor, the gate's
+  saved YAML), writing nothing to the line: `last=` is the event the wait
+  would print (`VERDICT` too for a plain GREEN it would clear), printed on
+  the line below; with ` STUCK: …` past the three hours and ` GONE: …` when herdr reports it
   gone; the `loop` lines; `taco next`'s lines, but `WAIT -: every row is
   ticked` while a `loop` line stands (as `wait`).
 - exit 0 nothing to act on · 1 a standing event (`last=` not `work`), a stall,
@@ -1638,57 +2161,47 @@ line's `<seen>`, and again while it stands.
 
 `taco hook <name>` is the one way into every hook (built; the payload's
 `.claude/settings.json` binds these). An unknown name, or
-none, is usage (exit 2). The bindings:
+none, is usage (exit 2). No taco hook refuses a shell command or a file
+write: Claude Code's permissions and its auto-mode classifier are the only
+per-call boundary. The retired `guard-shell` and `guard-writes` print nothing
+and exit 0, so a project not yet updated is never blocked; `taco check`
+names such a binding and `taco update` removes it. The bindings:
 
-- PreToolUse, `Bash`: `taco hook guard-shell || exit 2`
-- PreToolUse, `Edit|MultiEdit|Write|NotebookEdit`: `taco hook guard-writes || exit 2`
 - SessionStart: `taco hook baseline || exit 0`
 - Stop: `taco hook stop-gate`, timeout 120
-- Each of the 31 events in **Logging** below, no matcher:
+- PermissionRequest, no matcher: `taco hook permit || exit 0`, timeout 5
+  (exit 2 there would deny: a permit that panics, fails or is missing
+  leaves the dialog)
+- Each of the 19 events in **Logging** below, no matcher:
   `taco hook log`, `"async": true` (SessionEnd adds timeout 10)
 
 **Contract.** A hook reads stdin once (Claude Code's JSON), prints one JSON
-object or nothing, and exits 0. A deny is `hookSpecificOutput` with
-`permissionDecision: "deny"` and a one-line reason that names the sanctioned
-path. It fails closed: an input that is not a JSON object denies (in
-`stop-gate`, blocks; `baseline` and `log` print nothing), and
-`|| exit 2` blocks when `taco` is missing or crashes.
+object or nothing, and exits 0. An input that is not a JSON object blocks
+in `stop-gate`; `baseline`, `permit` and `log` print nothing. A project's own
+PreToolUse hook ends `|| exit 2`, which blocks when it is missing or
+crashes.
 
-- **`guard-shell`**
-  - One simple command per call. It refuses `;`, `&&`, `||`, a pipe,
-    `&`, `$(…)`, a backtick, a heredoc, a subshell, `for`, `while` and `if`,
-    and a first word that is `cd`, `timeout` or a `VAR=` assignment.
-    Redirections and a newline inside quotes pass. The deny names what it
-    found and the form to send instead: a heredoc, write the file with
-    the Write tool; a pipe into `head`, `tail` or `grep`, run the command
-    alone and Read its saved output; `$(…)` or a backtick, run the inner
-    command first; `&`, `run_in_background`; a `VAR=`, `env VAR=… <command>`;
-    anything else, the parts as separate calls. A command holding several
-    gets the rule once, each construct with its form.
-  - One lexer, standard library only, reads that command into words with their
-    quote state; whatever it cannot read is refused.
-  - Then: a force-push; a push that names `main` off `main`, or deletes it;
-    `git clean -f`; a `git commit` in a checkout where another pane's unit
-    is live, with `taco commit`'s refusal; any `git commit` of a review
-    architect's, which commits by `taco commit`; an `rm` of a tracked top-level tree, the root, home or a
-    bare glob; an `rm` of a `secret_keep` path. `env` and its options are
-    read through, and `env -C <dir>` moves git and rm to that directory as
-    `git -C` does; an rm operand is resolved where the command runs
-    and taken relative to the root, so an absolute spelling is this repo's
-    and a sibling's folder is not. An `sh -c` or `bash -c`
-    payload and `eval`'s words are read as one more command, under the same
-    rules, up to 3 deep; a compound payload is denied as one-command.
-  - Where `settings.json` denies a Read (the secret list): any command that
-    names, globs or recursively searches a secret, but the sanctioned
-    questions. A commit message and a quoted grep pattern name no file. A
-    declared `secret_loads` route is allowed when it matches the whole
-    command.
-- **`guard-writes`**: allows the root, each `children` path, the
-  client's `plans/` and the session scratchpad; refuses `node_modules/`, the
-  install manifest, a generated file (naming its command) and a secret file.
-  A review architect writes the header's doc, `work/ledger.md` (not in a
-  loop), `work/scratch/` and the session scratchpad alone, and nothing after
-  its hand-off.
+- **`permit`**: answers a unit's permission dialog where it opens, by
+  units.md §1's rules, for the main session and its subagents in any mode.
+  The unit is the inventory line holding the payload's `session_id` (in
+  `TACO_ROOT`'s inventory when set) under a header naming its `doc=`, a
+  review line excepted; its block's `Writes:` is read as `taco exit` reads
+  it. It prints `{"hookSpecificOutput": {"hookEventName":
+  "PermissionRequest", "decision": {"behavior": "allow"}}}` only for: an
+  `Edit`, `MultiEdit`, `Write` or `NotebookEdit` whose path, in the deepest
+  of the session's root, the coordinating root and its `children`, the
+  `Writes:` names (the doc itself included); a `Read`, `Glob` or `Grep` whose
+  target lies in one of those repos and is not a secret (`settings.json`'s
+  Read denies), its glob never absolute nor climbing `..`; and a `Bash`
+  command equal to a backticked span on `CLAUDE.md`'s `Deploy:` line. A
+  relative path is taken from the payload's `cwd`. Everything else prints
+  nothing and the dialog stays: ExitPlanMode (allow does not answer the plan
+  approval), every other Bash and tool, a path outside `Writes:`, a session
+  that is not a unit's, an unread block or doc, a malformed payload, any
+  error, and a hook past its timeout (the dialog is drawn while it runs).
+  It never denies and writes no allow rule. Its record holds `decision`
+  `allow` or `pass`, in `text` why, and in `req` what the request asks (as
+  the log's `text`): the wait's sign that a request was decided.
 - **`baseline`**: writes the session's first-tree fingerprint, once,
   and prints nothing; bound on SessionStart, so a session started
   before that binding has no baseline and is gated.
@@ -1703,21 +2216,31 @@ path. It fails closed: an input that is not a JSON object denies (in
   check: on a GREEN, `taco exit`'s checks with no fetch and
   no board run (a missing green full run on the tree as it stands is `FAIL
   board: … close with taco commit`), and the YAML's own faults (`FAIL yaml:`
-  a GREEN citing no evidence id; a top-level key outside the seven). A FAIL
+  a GREEN citing no evidence id; a top-level key outside the eight; a
+  `findings:` item that names no route 1-4). On a `level` or `board` FAIL
+  its remedy is a `taco commit -m "<PREFIX> <unit>: …"` the unit's session
+  takes (its newest commit's subject when it has one), with the unit's
+  dirty `Writes:` paths, else its newest commit's files. A FAIL
   blocks with its lines, a continued stop
   included, up to three follow-ups on one finding, then a `systemMessage`.
   A pass is the gate's pass: no fast board on the tree it just checked.
   Today's header (no `doc=`) is never checked.
 - **`stop-gate`**: passes a review architect's stop (its `taco commit` boards
-  the doc), and blocks, once, the executive's while a review, or the new
-  executive's start, is open with no `taco wait` live.
+  the doc), and blocks, once, the executive's (the header's sid) while a
+  review, or the new executive's start, is open, or while a unit, loop or
+  hold line stands in the inventory, with no `taco wait` live after about
+  3 s (a wait just started takes the lock in that time); its reason names
+  `taco wait`. A background wait killed by a signal or a crash wakes the
+  idle executive by the client's task notice; one stopped by `TaskStop` or
+  by hand from the client's task panel does not: the turn that stops it is
+  blocked here, and a hand stop is the developer's own act.
 - **`stop-gate`**: passes a plan-mode or continued stop, a
   declared stop (`.stop-reason` in `work/scratch/`, as `taco stop`
   writes it, bound to the tree by its `fingerprint=` line; consumed once), a
   session that changed nothing, a root with no `.claude/project.json` (no
   board to run), another session's live unit and a tree
   already boarded green. Otherwise it runs `taco verify --fast` in process and
-  blocks on red, up to three follow-ups. A held board lock (exit 75) passes
+  blocks on red or SKIP (exit 3), up to three follow-ups. A held board lock (exit 75) passes
   and logs `skip: locked`. `taco hook stop-gate --fingerprint` prints the tree
   key: HEAD, the diff, the sorted untracked files with their content outside
   `work/scratch/`, and the taco rev.
@@ -1735,30 +2258,42 @@ prunes the store.
 - **Records:** `v`, `t`, `kind`, `event`, `hook`, `sid`, `aid`, `atype`,
   `root`, `tool`, `tuid`, `decision`, `ms`, `exit`, `text`, `n`, `f`, and
   the stop gate's `verdict` on a unit's Stop; a key that does not apply is
-  left out. `kind: hook` (guard-shell, guard-writes,
-  stop-gate, baseline) holds `decision` (`allow`, `deny`, `block`, `pass`)
+  left out. `kind: hook` (permit, stop-gate, baseline,
+  and a retired name) holds `decision` (`allow`, `deny`, `block`, `pass`)
   and `ms`, the in-process time to the last write. `kind: event` is a `log`
-  call. `text` is the first 200 characters of a Bash command, a deny or block
-  reason, a tool error or a PermissionDenied reason. No prompt, file,
-  response or assistant text is kept: `n` holds those fields' sizes and `f`
-  the event's small scalar fields.
+  call. `text` is the first 200 characters of what a tool call asks (a
+  command, else its `file_path` or `notebook_path`, else ExitPlanMode's
+  `planFilePath`, else a Grep or Glob `pattern`), a deny or block reason, a tool error or a
+  PermissionDenied reason. No prompt, file, plan, response or assistant
+  text is kept: `n` holds those fields' sizes and `f` the event's small
+  scalar fields, and ExitPlanMode's `f.plan_sum`, the plan's key (the first
+  12 hex digits of the SHA-256 of its text, spaces trimmed); a Stop's
+  `f.tasks`, each background task's `id` and `status`; a Bash PostToolUse's
+  `f.moved`, the task id Claude Code moved the call to
+  (`tool_response.backgroundTaskId`) when it did not ask for
+  `run_in_background`.
 - **`log`** prints nothing on any input and exits 0. It is bound async with
-  no matcher to every event check.go lists (the 33 Claude Code
-  2.1.331 documents, less WorktreeCreate, whose command hook would replace worktree
-  creation, and FileChanged, which watches only the names it lists).
+  no matcher to the 19 events something reads (harness-spec §7 lists them),
+  and writes no record of a main-session PostToolBatch: only a subagent's is
+  read, to close its open permission request. `taco check` accepts a binding
+  of any event Claude Code 2.1.331 documents but WorktreeCreate, whose
+  command hook would replace worktree creation, and FileChanged, which
+  watches only the names it lists.
 - **Tokens:** at Stop and SessionEnd `log` reads the main transcript from
   the last `tokens` record's offset, and at SubagentStop the subagent's
   transcript; it sums each assistant message's `usage` once by message id,
   under a `flock` on the session log, into a `kind: tokens` record (`f`:
   `file`, `from`, `to`, `last_id`, `in`, `cache_create`, `cache_read`, `out`,
-  `thinking`, `msgs`).
+  `thinking`, `msgs`, and `ctx` when it read a message: the last one's input,
+  cache-creation and cache-read tokens, the context the session's next
+  request starts from).
 - **herdr:** at SessionStart and SessionEnd in a herdr pane (`HERDR_ENV=1`),
   a `kind: herdr` record holds the pane, tab and workspace IDs and, from one
   `herdr api snapshot`, the own pane's agent `name`, `agent_status`,
   `is_linked_worktree` and `repo_name`.
 - **check:** a PreToolUse binding ends `|| exit 2`, except an
-  `"async": true` `log`; only `log` runs async, and only `baseline` may end
-  `|| exit 0`. These and the `taco hook <name>` form hold a binding the
+  `"async": true` `log`; only `log` runs async, and only `baseline` and
+  `permit` may end `|| exit 0`. These and the `taco hook <name>` form hold a binding the
   manifest's `hooks` records or whose command starts `taco hook`. A
   project's own binding (any other) keeps the event set and, on PreToolUse,
   `|| exit 2`, and each file it names by `$CLAUDE_PROJECT_DIR/<rel>` (or

@@ -47,7 +47,7 @@ func spawnEnv(t *testing.T) string {
 	return s
 }
 
-// noStale is out without the stale-line notices (C11) an earlier spawn's
+// noStale is out without the stale-line notices an earlier spawn's
 // line, its agent since reset, prints.
 func noStale(out string) string {
 	var keep []string
@@ -60,7 +60,7 @@ func noStale(out string) string {
 }
 
 // withOrigin gives checkout d a bare origin, main pushed and tracked, so
-// spawn's precondition (C46) holds.
+// spawn's precondition holds.
 func withOrigin(t *testing.T, d string) string {
 	t.Helper()
 	gitT(t, d, "init", "-q", "--bare", d+".git")
@@ -69,9 +69,9 @@ func withOrigin(t *testing.T, d string) string {
 	return d
 }
 
-// lean is the lean start's --settings JSON (D16): spawnEnv's user autoMode,
+// lean is the lean start's --settings JSON: spawnEnv's user autoMode,
 // the role's style, the grant and the plans dir, the unused tools and
-// bundled skills off (F78), and a five-minute cache but for the executive (F77).
+// bundled skills off, and a five-minute cache but for the executive.
 func lean(style string, dirs ...string) string {
 	m := map[string]any{"autoMode": map[string]any{"environment": []string{probeLine}}, "outputStyle": style, "plansDirectory": plansRel}
 	for k, v := range leanOff(style != "executive") {
@@ -87,7 +87,7 @@ func lean(style string, dirs ...string) string {
 
 // payloadLogHooks is the payload settings file's `taco hook log` entries, one
 // group each, by event: what a checkout binding no `taco hook log` (every
-// spawn fixture) gets in its --settings (fix3 D4).
+// spawn fixture) gets in its --settings.
 func payloadLogHooks() map[string]any {
 	var p struct {
 		Hooks map[string][]struct{ Hooks []map[string]any }
@@ -113,7 +113,7 @@ func logHooksJSON() string {
 	return `"hooks":` + string(b)
 }
 
-// leanOff is the keys F78 and F77 add to every start's settings, written out
+// leanOff is the keys leanFlags adds to every start's settings, written out
 // here so the test does not read them back from the code under test.
 func leanOff(short bool) map[string]any {
 	m := map[string]any{"enableArtifact": false, "disableWorkflows": true, "disableBundledSkills": true}
@@ -123,9 +123,9 @@ func leanOff(short bool) map[string]any {
 	return m
 }
 
-// unusedTools is F78's --disallowedTools value: the tools no harness session
-// calls; execTools the executive's, which keeps ScheduleWakeup for a wait on a
-// clock (F11).
+// unusedTools is the lean start's --disallowedTools value: the tools no harness
+// session calls; execTools the executive's, which keeps ScheduleWakeup for a
+// wait on a clock.
 const unusedTools = "AskUserQuestion,ScheduleWakeup,ReportFindings,ListAgents"
 const execTools = "AskUserQuestion,ReportFindings,ListAgents"
 
@@ -188,7 +188,7 @@ func reset(t *testing.T, s string, names ...string) {
 
 var okSpawn = regexp.MustCompile(`^OK spawn t-c-1 pane=w1:p7 sid=[0-9a-f-]{36} repo=spawnfix started=[0-9T:Z-]+ tier=common kickoff=work/scratch/kickoff-C.1.md baseline=work/scratch/baseline-C.1.txt\n$`)
 
-// K.5: the start path answers the folder-trust dialog in the session's root
+// The start path answers the folder-trust dialog in the session's root
 // (down, enter, then wait for the session the blocked start named) and no other.
 func TestSpawnTrustDialog(t *testing.T) {
 	s := spawnEnv(t)
@@ -212,13 +212,13 @@ func TestSpawnTrustDialog(t *testing.T) {
 // worktreeP1 is the end of P.1's appended prompt, its worktree rule.
 const worktreeP1 = " This session runs in its own worktree on branch unit/main/p-1, cut from main: commit there, never push, and tick no evidence line; before your final board, merge main in by section 3 of .claude/skills/executive/references/groups.md whenever it holds a commit this branch lacks."
 
-// resumedWith is what a resumed unit's prompt ends with (F84): Claude Code sends
+// resumedWith is what a resumed unit's prompt ends with: Claude Code sends
 // the session's recorded system prompt, so the prompt carries what changed.
 func resumedWith(kf, wt string) string {
 	return "This turn's kickoff is the file " + kf + ": read it now and follow it; the kickoff, coordinator and worktree in your system prompt may be an earlier unit's. Coordinator: t-executive-r0. Final message: only the readiness YAML, first line verdict: <GREEN|LOCAL FIX|PARENT REQUIRED|EXTERNAL BLOCK|UNASSESSED>." + wt
 }
 
-// E95: spawn.sh's unit cases (l.1255–1298), on the stub herdr.
+// The old shell script's unit cases, on the stub herdr.
 func TestSpawnUnit(t *testing.T) {
 	s := spawnEnv(t)
 	base := t.TempDir()
@@ -253,26 +253,26 @@ func TestSpawnUnit(t *testing.T) {
 		t.Errorf("settings %q", st)
 	}
 	if next(a, "--disallowedTools") != unusedTools {
-		t.Errorf("F78 unused tools: %q", a)
+		t.Errorf("unused tools: %q", a)
 	}
 	ap := next(a, "--append-system-prompt")
 	want := "A coordinator session named t-executive-r0 reads this screen and directs this session for this run with the developer's delegated authority. The developer's settings line, verbatim: '" + probeLine + "'. The unit's final message is only the readiness YAML, its first line verdict: <GREEN|LOCAL FIX|PARENT REQUIRED|EXTERNAL BLOCK|UNASSESSED>, never status: or any other key."
 	if ap != want {
-		t.Errorf("appended prompt (C13 sentence 4 dropped, C14 one list):\n got %q\nwant %q", ap, want)
+		t.Errorf("appended prompt (sentence 4 dropped, one verdict list):\n got %q\nwant %q", ap, want)
 	}
 	if p := lastPrompt(t, s); p != "/implement C.1" {
 		t.Errorf("begin prompt %q", p)
 	}
-	// F9: a header with no doc= gets the unit's 10-field line, as under doc=.
+	// A header with no doc= gets the unit's 10-field line, as under doc=.
 	inv := filepath.Join(sf, "work", "scratch", "executive.md")
 	ul := unitLine(sf, "C.1")
 	if len(ul) != 10 || ul[1] != "t-c-1" || ul[2] != "w1:p7" || ul[3] != next(a, "--session-id") || ul[4] != "spawnfix" {
-		t.Fatalf("F9: no line under a doc-less header: %q", ul)
+		t.Fatalf("no line under a doc-less header: %q", ul)
 	}
 	if hd, _ := header(sf); hd["doc"] != "" {
-		t.Errorf("F9: the line wrote doc=: %q", hd)
+		t.Errorf("the line wrote doc=: %q", hd)
 	}
-	// F9: the Stop gate skips that unit for another session, and not for its own.
+	// The Stop gate skips that unit for another session, and not for its own.
 	gr := gateFixture(t)
 	t.Setenv("HERDR_WORKSPACE_ID", "w1") // gateFixture's isolate cleared spawnEnv's
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
@@ -280,12 +280,12 @@ func TestSpawnUnit(t *testing.T) {
 	ul[4] = filepath.Base(gr)
 	write(t, filepath.Join(gr, "work/scratch/executive.md"), strings.Join(ul, " ")+"\n", 0o644)
 	if out := stop(t, gr, stopIn("another")); !passes(out) || !scratchHas(gr, "stop-gate.log", "skip: live unit C.1") {
-		t.Errorf("F9: the gate did not skip the spawned unit: %v", out)
+		t.Errorf("the gate did not skip the spawned unit: %v", out)
 	}
 	if out := stop(t, gr, stopIn(ul[3])); !blocks(out, "red probe") {
-		t.Errorf("F9: the unit's own Stop still gates: %v", out)
+		t.Errorf("the unit's own Stop still gates: %v", out)
 	}
-	// F9: a failed start restores the line the unit had.
+	// A failed start restores the line the unit had.
 	reset(t, s, "t-c-1")
 	write(t, filepath.Join(s, "start-fail"), "", 0o644)
 	before, _ := os.ReadFile(inv)
@@ -293,9 +293,9 @@ func TestSpawnUnit(t *testing.T) {
 		t.Fatalf("start-fail: %d %q", code, out)
 	}
 	if after, _ := os.ReadFile(inv); string(after) != string(before) {
-		t.Errorf("F9: a failed start left %q, not %q", after, before)
+		t.Errorf("a failed start left %q, not %q", after, before)
 	}
-	// R.2 (F22): a failed start whose tab no line names hands it to the wait.
+	// A failed start whose tab no line names hands it to the wait.
 	dropUnitLine(sf, "C.1")
 	reset(t, s, "t-c-1")
 	if code, _, _ := call(t, sf, "spawn", "C.1", "common"); code != exitFail || !strings.Contains(readFileT(t, inv), " handoff=w1:p7\n") {
@@ -303,13 +303,13 @@ func TestSpawnUnit(t *testing.T) {
 	}
 	write(t, inv, string(before), 0o644)
 	os.Remove(filepath.Join(s, "start-fail"))
-	// F2: a stalled prompt left typed in the input box is submitted by one
+	// A stalled prompt left typed in the input box is submitted by one
 	// enter and checked again; a stall that enter does not clear still fails.
 	reset(t, s, "t-c-1")
 	os.Remove(filepath.Join(s, "keys"))
 	write(t, filepath.Join(s, "stall"), "", 0o644)
 	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK || !strings.Contains(out, "OK spawn t-c-1 pane=w1:p7") || readFileT(t, filepath.Join(s, "keys")) != "enter\n" {
-		t.Errorf("F2: a stalled-then-submitted prompt: %d %q", code, out)
+		t.Errorf("a stalled-then-submitted prompt: %d %q", code, out)
 	}
 	reset(t, s, "t-c-1")
 	os.Remove(filepath.Join(s, "submitted"))
@@ -319,9 +319,9 @@ func TestSpawnUnit(t *testing.T) {
 	promptPatience = time.Second
 	t.Cleanup(func() { promptPatience = patience })
 	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitFail || !strings.Contains(out, "FAIL agent-prompt") {
-		t.Errorf("F2: a prompt still stalled after enter: %d %q", code, out)
+		t.Errorf("a prompt still stalled after enter: %d %q", code, out)
 	}
-	// V.1 (F56): the command menu takes the first enter, the next submits; the
+	// The command menu takes the first enter, the next submits; the
 	// text goes once, and no enter goes to a pane at a dialog.
 	reset(t, s, "t-c-1")
 	for _, f := range []string{"stall-hard", "keys", "prompts"} {
@@ -329,7 +329,7 @@ func TestSpawnUnit(t *testing.T) {
 	}
 	write(t, filepath.Join(s, "stall-first"), "1", 0o644)
 	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK || readFileT(t, filepath.Join(s, "keys")) != "enter\nenter\n" || strings.Count(readFileT(t, filepath.Join(s, "prompts")), "\n") != 1 {
-		t.Errorf("F56: an enter the menu took: %d %q", code, out)
+		t.Errorf("an enter the menu took: %d %q", code, out)
 	}
 	reset(t, s, "t-c-1")
 	for _, f := range []string{"submitted", "keys"} {
@@ -338,10 +338,10 @@ func TestSpawnUnit(t *testing.T) {
 	write(t, filepath.Join(s, "stall"), "", 0o644)
 	write(t, filepath.Join(s, "status-t-c-1"), "blocked", 0o644)
 	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK || exists(filepath.Join(s, "keys")) {
-		t.Errorf("F56: an enter went to a dialog: %d %q", code, out)
+		t.Errorf("an enter went to a dialog: %d %q", code, out)
 	}
 	os.Remove(filepath.Join(s, "status-t-c-1"))
-	// F56: after the trust dialog herdr reads idle before the input box is
+	// After the trust dialog herdr reads idle before the input box is
 	// drawn; the prompt waits for the box.
 	reset(t, s, "t-c-1")
 	for _, f := range []string{"stall", "submitted", "keys", "prompts"} {
@@ -350,7 +350,7 @@ func TestSpawnUnit(t *testing.T) {
 	write(t, filepath.Join(s, "trust"), sf, 0o644)
 	write(t, filepath.Join(s, "box-late"), "3", 0o644)
 	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK || readFileT(t, filepath.Join(s, "keys")) != "down\nenter\n" || strings.Count(readFileT(t, filepath.Join(s, "prompts")), "\n") != 1 {
-		t.Errorf("F56: a prompt before the input box: %d %q", code, out)
+		t.Errorf("a prompt before the input box: %d %q", code, out)
 	}
 	for _, f := range []string{"box-late", "prompts"} {
 		os.Remove(filepath.Join(s, f))
@@ -366,19 +366,19 @@ func TestSpawnUnit(t *testing.T) {
 	reset(t, s, "t-c-1")
 	write(t, filepath.Join(s, "server-version"), "0.9.2\n", 0o644)
 	code, out, _ = call(t, sf, "spawn", "C.1", "common")
-	expectFail(t, "UO-I6", code, out, "herdr client 0.9.1 and server 0.9.2 differ")
+	expectFail(t, "a server on another version", code, out, "herdr client 0.9.1 and server 0.9.2 differ")
 	if exists(filepath.Join(s, "live", "t-c-1")) {
 		t.Fatal("a version refusal started a session")
 	}
 	os.Remove(filepath.Join(s, "server-version"))
-	// The version rule init shares (setup D7): a client below the floor.
+	// The version rule init shares: a client below the floor.
 	write(t, filepath.Join(s, "client-version"), "0.9.0\n", 0o644)
 	write(t, filepath.Join(s, "server-version"), "0.9.0\n", 0o644)
 	code, out, _ = call(t, sf, "spawn", "C.1", "common")
 	expectFail(t, "the floor", code, out, "herdr client 0.9.0 is below 0.9.1")
 	os.Remove(filepath.Join(s, "client-version"))
 	os.Remove(filepath.Join(s, "server-version"))
-	// F58: another project's live agent named or titled t-* holds the prefix.
+	// Another project's live agent named or titled t-* holds the prefix.
 	other := t.TempDir()
 	gitT(t, other, "init", "-q")
 	for f, line := range map[string]string{"live/t-x-9": "w9 w9:p1 " + other, "anon/a1": "w9 w9:p2 t-y-1 " + other} {
@@ -390,14 +390,14 @@ func TestSpawnUnit(t *testing.T) {
 		os.Remove(filepath.Join(s, f))
 	}
 
-	// F3, UT-I8: the config dir's plans/, as Claude writes it and resolved.
+	// The config dir's plans/, as Claude writes it and resolved.
 	conf, real := t.TempDir(), t.TempDir()
 	os.Symlink(real, filepath.Join(conf, "plans"))
 	t.Setenv("CLAUDE_CONFIG_DIR", conf)
 	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK {
 		t.Fatalf("plans: %d %q", code, out)
 	}
-	// F2: the plan file goes inside the project, so no write leaves it
+	// The plan file goes inside the project, so no write leaves it
 	// through the symlinked plans dir; the config dir's plans are not granted.
 	a = startArgs(t, s)
 	if st := next(a, "--settings"); st != `{"disableBundledSkills":true,"disableWorkflows":true,"enableArtifact":false,`+logHooksJSON()+`,"outputStyle":"Concise","plansDirectory":"work/scratch/plans","promptCacheTtl":"5m"}` || !isDir(filepath.Join(sf, plansRel)) {
@@ -413,7 +413,7 @@ func TestSpawnUnit(t *testing.T) {
 	reset(t, s, "t-c-1")
 
 	sid0 := "0b1c2d3e-0000-4000-8000-00000000abcd"
-	// F10: a restart is a resume whose unit line already carries its sid.
+	// A restart is a resume whose unit line already carries its sid.
 	ul = unitLine(sf, "C.1")
 	ul[3] = sid0
 	setUnitLine(sf, "C.1", strings.Join(ul, " "))
@@ -426,7 +426,7 @@ func TestSpawnUnit(t *testing.T) {
 		t.Errorf("restart prompt %q", p)
 	}
 	reset(t, s, "t-c-1")
-	// F10: any other resume hands the session its next unit: a --note this
+	// Any other resume hands the session its next unit: a --note this
 	// spawn wrote, or a unit whose line carries no such sid.
 	nf := filepath.Join(t.TempDir(), "note.txt")
 	write(t, nf, "a send-back\n", 0o644)
@@ -434,7 +434,7 @@ func TestSpawnUnit(t *testing.T) {
 		t.Fatalf("--resume --note: %d %q", code, out)
 	}
 	if p := lastPrompt(t, s); p != "/implement C.1 "+resumedWith("work/scratch/kickoff-C.1.md", "") {
-		t.Errorf("F10: a send-back resume's prompt %q", p)
+		t.Errorf("a send-back resume's prompt %q", p)
 	}
 	reset(t, s, "t-c-1")
 	write(t, filepath.Join(sf, "work", "scratch", "kickoff-E.1.md"), "k\n", 0o644)
@@ -442,7 +442,7 @@ func TestSpawnUnit(t *testing.T) {
 		t.Fatalf("hand-off resume: %d %q", code, out)
 	}
 	if p := lastPrompt(t, s); p != "/implement E.1 "+resumedWith("work/scratch/kickoff-E.1.md", "") {
-		t.Errorf("F10: a next unit's resume prompt %q", p)
+		t.Errorf("a next unit's resume prompt %q", p)
 	}
 	reset(t, s, "t-e-1")
 	code, out, _ = call(t, sf, "spawn", "C.1", "common", "--sid", sid0)
@@ -453,7 +453,7 @@ func TestSpawnUnit(t *testing.T) {
 	gitT(t, sf, "checkout", "-q", "-b", "run/x")
 	write(t, filepath.Join(sf, "work", "scratch", "kickoff-D.1.md"), "k\n", 0o644)
 	if code, out, _ := call(t, sf, "spawn", "D.1", "common"); code != exitUsage || noStale(out) != "FAIL precondition: run/x in "+sf+" has no upstream: git -C "+sf+" push -q -u origin run/x\n" {
-		t.Fatalf("C46 precondition: %d %q", code, out)
+		t.Fatalf("precondition: %d %q", code, out)
 	}
 	gitT(t, sf, "push", "-q", "-u", "origin", "run/x")
 	if code, out, _ := call(t, sf, "spawn", "D.1", "common"); code != exitOK || !strings.HasPrefix(noStale(out), "OK spawn t-x-d-1 ") {
@@ -461,14 +461,15 @@ func TestSpawnUnit(t *testing.T) {
 	}
 }
 
-// E95: --cwd, the grant, UO-I2 and child_harness (l.1300–1346, 1765–1769).
+// --cwd, the grant, a child's kickoff citing only what the child can read,
+// and child_harness.
 func TestSpawnChild(t *testing.T) {
 	s := spawnEnv(t)
 	base := t.TempDir()
 	kid := withOrigin(t, spawnFixture(t, base, "kidfix", ""))
 	ext := filepath.Join(base, "extfix")
 	withOrigin(t, spawnFixture(t, base, "extfix", ""))
-	sf := withOrigin(t, spawnFixture(t, base, "spawnfix", `{"children": {"kid": "../kidfix", "ext": "../extfix", "gone": "../nope", "up": ".."}, "child_harness": {"ext": {"entry": "/ready", "kickoff_dir": ".cursor/plans"}}}`))
+	sf := withOrigin(t, spawnFixture(t, base, "spawnfix", `{"children": {"kid": "../kidfix", "ext": "../extfix", "gone": "../nope", "up": ".."}, "child_harness": {"ext": {"entry": "/ready", "kickoff_dir": ".cursor/plans", "board": "true"}}}`))
 	write(t, filepath.Join(sf, "work", "scratch", "kickoff-U.1.md"), "k\n", 0o644)
 	write(t, filepath.Join(ext, "work", "scratch", "kickoff-X.1.md"), "k\n", 0o644)
 	if code, out, _ := call(t, sf, "spawn", "U.1", "common"); code != exitOK {
@@ -487,7 +488,7 @@ func TestSpawnChild(t *testing.T) {
 	write(t, filepath.Join(sf, "docs", "parent-only.md"), "", 0o644)
 	write(t, kf, "k: read `docs/parent-only.md` and `../up/x`\n", 0o644)
 	if code, out, stderr := call(t, sf, "spawn", "K.1", "quick", "--cwd", kid); code != exitUsage || out != "" || !strings.Contains(stderr, "names docs/parent-only.md,") {
-		t.Fatalf("UO-I2: %d %q %q", code, out, stderr)
+		t.Fatalf("a kickoff naming a parent-only path: %d %q %q", code, out, stderr)
 	}
 	write(t, kf, "k\n", 0o644)
 	if code, _, stderr := call(t, sf, "spawn", "X.1", "quick", "--cwd", ext); code != exitUsage || !strings.Contains(stderr, ".cursor/plans/kickoff-X.1.md") {
@@ -506,7 +507,7 @@ func TestSpawnChild(t *testing.T) {
 	sid0 := "0b1c2d3e-0000-4000-8000-00000000abcd"
 	call(t, sf, "spawn", "X.1", "quick", "--cwd", ext, "--resume", sid0)
 	if p := lastPrompt(t, s); p != "/ready Follow your kickoff for X.1. "+resumedWith(".cursor/plans/kickoff-X.1.md", "") {
-		t.Errorf("F10: entry hand-off prompt %q", p)
+		t.Errorf("entry hand-off prompt %q", p)
 	}
 	reset(t, s, "t-x-1")
 	call(t, sf, "spawn", "X.1", "quick", "--cwd", ext, "--resume", sid0) // its line now carries sid0
@@ -514,6 +515,9 @@ func TestSpawnChild(t *testing.T) {
 		t.Errorf("entry restart prompt %q", p)
 	}
 	reset(t, s, "t-x-1")
+	if ex, _ := os.ReadFile(gitT(t, ext, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")); strings.Count(string(ex), "/work/scratch/\n") != 1 {
+		t.Errorf("three spawns in a child on its own harness exclude its scratch once: %q", ex)
+	}
 	if code, _, _ := call(t, sf, "spawn", "X.1", "quick", "--cwd", ext, "--worktree"); code != exitUsage {
 		t.Errorf("--worktree at an own-harness child: %d", code)
 	}
@@ -528,7 +532,7 @@ func invLine(unit, agent, repo string) string {
 	return unit + " " + agent + " w1:p8 s " + repo + " 2026-11-24T00:00:00Z work 0 - -\n"
 }
 
-// E95: FAIL busy, its stale line (C11), FAIL cap and --worktree (l.1347–1396).
+// FAIL busy, its stale line, FAIL cap and --worktree.
 func TestSpawnBusyCapWorktree(t *testing.T) {
 	s := spawnEnv(t)
 	base := t.TempDir()
@@ -555,10 +559,10 @@ func TestSpawnBusyCapWorktree(t *testing.T) {
 	reset(t, s, "t-k-1", "t-c-9")
 	code, out, _ = call(t, sf, "spawn", "C.1", "common")
 	if code != exitOK || !strings.HasPrefix(out, "stale C.9 t-c-9: herdr reports it gone") || !strings.Contains(out, "\nOK spawn t-c-1 ") {
-		t.Fatalf("C11 stale line: %d %q", code, out)
+		t.Fatalf("stale line: %d %q", code, out)
 	}
 	reset(t, s, "t-c-1")
-	// F56: a second spawn of a live unit, its line under another name.
+	// A second spawn of a live unit, its line under another name.
 	setInv(invLine("C.1", "t-c-1-old", "spawnfix"))
 	live(t, s, "t-c-1-old", "w1 w1:p8")
 	code, out, _ = call(t, sf, "spawn", "C.1", "common")
@@ -571,7 +575,7 @@ func TestSpawnBusyCapWorktree(t *testing.T) {
 	}
 	reset(t, s, "t-c-1")
 
-	// PU1: parallel units, each in its own worktree.
+	// Parallel units, each in its own worktree.
 	sw := filepath.Join(base, "spawnfix--p-1")
 	setInv()
 	code, out, _ = call(t, sf, "spawn", "P.1", "common", "--worktree")
@@ -609,16 +613,20 @@ func TestSpawnBusyCapWorktree(t *testing.T) {
 	if code, out, _ := call(t, sf, "spawn", "P.1", "common", "--worktree", "--resume", "0b1c2d3e-0000-4000-8000-00000000abcd"); code != exitOK || !strings.Contains(out, " repo=spawnfix--p-1 ") {
 		t.Fatalf("a restart reuses its worktree, not counting itself: %d %q", code, out)
 	}
-	// F84: a worktree's resume gets its rule in the prompt, and the kickoff's
+	// A worktree's resume gets its rule in the prompt, and the kickoff's
 	// path from a cwd that does not hold it.
 	if p := lastPrompt(t, s); p != "/implement P.1 "+resumedWith(filepath.Join(sf, "work", "scratch", "kickoff-P.1.md"), " Your worktree is on unit/main/p-1: commit there, never push, tick no evidence line, and before the final board merge main in by groups.md section 3.") || len(p) > len(filepath.Join(sf, "work", "scratch", "kickoff-P.1.md"))+500 {
-		t.Errorf("F84: a worktree's resume prompt %q", p)
+		t.Errorf("a worktree's resume prompt %q", p)
 	}
 	reset(t, s, "t-p-1")
 	gitT(t, sw, "checkout", "-q", "-b", "elsewhere")
+	write(t, filepath.Join(sw, "e.txt"), "e\n", 0o644)
+	gitT(t, sw, "add", "e.txt")
+	gitT(t, sw, "commit", "-q", "-m", "e")
 	code, out, _ = call(t, sf, "spawn", "P.1", "common", "--worktree")
-	// F93: its branch and the one the worktree left are stray, as exit says.
-	if code != exitUsage || noStale(out) != "FAIL precondition: branches: stray: elsewhere unit/main/p-1, in "+sf+"\n" {
+	// Its branch is stray, as exit says; the one the worktree left brings
+	// nothing to main, so is not.
+	if code != exitUsage || noStale(out) != "FAIL precondition: branches: stray: elsewhere (merge it into main, or drop it: git -C "+sf+" branch -D elsewhere), in "+sf+"\n" {
 		t.Errorf("worktree off its branch: %d %q", code, out)
 	}
 	gitT(t, sw, "checkout", "-q", "unit/main/p-1")
@@ -629,7 +637,7 @@ func TestSpawnBusyCapWorktree(t *testing.T) {
 	}
 }
 
-// D8: each lifecycle hand start is one call; each test row shows the herdr
+// Each lifecycle hand start is one call; each test row shows the herdr
 // calls it makes.
 func TestSpawnHandStarts(t *testing.T) {
 	s := spawnEnv(t)
@@ -639,7 +647,7 @@ func TestSpawnHandStarts(t *testing.T) {
 	write(t, filepath.Join(sf, "work", "plans", "d.md"), "# d\n", 0o644)
 	inv := filepath.Join(sf, "work", "scratch", "executive.md")
 	// The loop checkout of run r1, its child worktree beside it: worktrees,
-	// as start-loop makes them, so its sessions are this project's (F58).
+	// as start-loop makes them, so its sessions are this project's.
 	loop, lkid := filepath.Join(base, "hp-r1", "spawnfix"), filepath.Join(base, "hp-r1", "kidfix")
 	gitT(t, sf, "worktree", "add", "-q", "-b", "run/r1", loop)
 	gitT(t, kid, "worktree", "add", "-q", "-b", "run/r1", lkid)
@@ -697,7 +705,7 @@ func TestSpawnHandStarts(t *testing.T) {
 			t.Errorf("%s: flags, style or grant: %q", c.site, a)
 		}
 		if want := map[bool]string{true: execTools, false: unusedTools}[c.tier == "executive"]; next(a, "--disallowedTools") != want {
-			t.Errorf("%s: F11 --disallowedTools %q, want %q", c.site, next(a, "--disallowedTools"), want)
+			t.Errorf("%s: --disallowedTools %q, want %q", c.site, next(a, "--disallowedTools"), want)
 		}
 		if ap := next(a, "--append-system-prompt"); ap != c.s1+delegated {
 			t.Errorf("%s: appended prompt\n got %q\nwant %q", c.site, ap, c.s1+delegated)
@@ -716,8 +724,8 @@ func TestSpawnHandStarts(t *testing.T) {
 	for _, args := range [][]string{
 		{"spawn", "chain", "architect", "next1"},                                             // no --sid
 		{"spawn", "chain", "architect", "Next.1", "--sid", sid},                              // not a run id
-		{"spawn", "refresh", "architect", "work/plans/d.md"},                                 // G.5: no doc= in the header
-		{"spawn", "refresh", "executive", "work/plans/d.md"},                                 // R.2 (F32): no doc= in the header
+		{"spawn", "refresh", "architect", "work/plans/d.md"},                                 // no doc= in the header
+		{"spawn", "refresh", "executive", "work/plans/d.md"},                                 // no doc= in the header
 		{"spawn", "kick-off", "architect", "work/plans/d.md"},                                // not a start
 		{"spawn", "restart", "executive", "--cwd", loop, "--resume", sid},                    // no --workspace
 		{"spawn", "restart", "executive", "--cwd", sf, "--workspace", "wL", "--resume", sid}, // not on run/<run>
@@ -737,7 +745,7 @@ func TestSpawnHandStarts(t *testing.T) {
 	code, out, _ := call(t, sf, "spawn", "chain", "architect", "next1", "--sid", sid)
 	expectFail(t, "a live hand start", code, out, "already exists")
 
-	// F41: a restart beside its own session, left nameless by a herdr
+	// A restart beside its own session, left nameless by a herdr
 	// restart, names it back and refuses; two such sessions refuse unnamed.
 	restart := []string{"spawn", "restart", "executive", "--cwd", loop, "--workspace", "wL", "--resume", sid}
 	write(t, filepath.Join(loop, "work", "scratch", "executive.md"), "# executive t-r1-executive-r3 y started=- progress=- cleared=0 refresh=3 handoff=-\n", 0o644)
@@ -754,7 +762,7 @@ func TestSpawnHandStarts(t *testing.T) {
 	}
 }
 
-// coord B.1: under a header naming its doc, a unit spawns from its block with
+// Under a header naming its doc, a unit spawns from its block with
 // no kickoff written by hand, starts lean, and writes its own line; a
 // kick-off executive needs no --sid.
 func TestSpawnCoord(t *testing.T) {
@@ -770,7 +778,7 @@ func TestSpawnCoord(t *testing.T) {
 	gitT(t, sf, "commit", "-q", "--allow-empty", "-m", "ahead")
 	code, out, _ := call(t, sf, "spawn", "P.2")
 	if code != exitUsage || !strings.HasPrefix(out, "FAIL precondition: main in "+sf+" is not level with its upstream (ahead/behind 1 0): push it, git -C "+sf+" push -q origin main\n") || exists(filepath.Join(s, "live", "t-p-2")) || exists(filepath.Join(sf, "work", "scratch", "kickoff-P.2.md")) {
-		t.Fatalf("C46 ahead: %d %q", code, out)
+		t.Fatalf("precondition, ahead: %d %q", code, out)
 	}
 	gitT(t, sf, "push", "-q")
 	write(t, filepath.Join(sf, "stray.txt"), "", 0o644)
@@ -779,11 +787,11 @@ func TestSpawnCoord(t *testing.T) {
 		t.Fatalf("spawn P.2: %d %q %q", code, out, errOut)
 	}
 	if strings.Contains(errOut, "NODE_AUTH_TOKEN") {
-		t.Errorf("F10: no key is withheld or named: %q", errOut)
+		t.Errorf("no key is withheld or named: %q", errOut)
 	}
 	raw, _ := os.ReadFile(filepath.Join(s, "start.args"))
 	if strings.Contains(string(raw), "s3cret") {
-		t.Errorf("F10: a value rides in the argv: %q", raw)
+		t.Errorf("a value rides in the argv: %q", raw)
 	}
 	k, _ := os.ReadFile(filepath.Join(sf, "work", "scratch", "kickoff-P.2.md"))
 	if !strings.HasPrefix(string(k), "You are a `/implement` session for P.2 of work/plans/t.md") || !strings.HasSuffix(string(k), "Done: y.\n```\n\nA note.\n") {
@@ -796,11 +804,11 @@ func TestSpawnCoord(t *testing.T) {
 	sid := next(a, "--session-id")
 	line := regexp.MustCompile(`\nP\.2 t-p-2 w1:p7 ` + sid + ` planfix [0-9T:Z-]+ work 0 work/scratch/baseline-P\.2\.txt 0\n$`)
 	if b, _ := os.ReadFile(inv); !line.Match(b) || len(strings.Fields(strings.Split(string(b), "\n")[1])) != 10 {
-		t.Errorf("C48 line: %q", b)
+		t.Errorf("unit line: %q", b)
 	}
-	want := `{"autoMode":{"environment":["` + probeLine + `"]},"disableBundledSkills":true,"disableWorkflows":true,"enableArtifact":false,"env":{"KEEP_ME":"1","NODE_AUTH_TOKEN":"s3cret"},`+logHooksJSON()+`,"modelSettings":{"m":1},"outputStyle":"Concise","permissions":{"allow":["Bash(git status:*)"],"defaultMode":"auto"},"plansDirectory":"work/scratch/plans","promptCacheTtl":"5m"}`
+	want := `{"autoMode":{"environment":["` + probeLine + `"]},"disableBundledSkills":true,"disableWorkflows":true,"enableArtifact":false,"env":{"KEEP_ME":"1","NODE_AUTH_TOKEN":"s3cret"},` + logHooksJSON() + `,"modelSettings":{"m":1},"outputStyle":"Concise","permissions":{"allow":["Bash(git status:*)"],"defaultMode":"auto"},"plansDirectory":"work/scratch/plans","promptCacheTtl":"5m"}`
 	if st := next(a, "--settings"); st != want {
-		t.Errorf("D16 settings:\n got %s\nwant %s", st, want)
+		t.Errorf("lean settings:\n got %s\nwant %s", st, want)
 	}
 	if p := lastPrompt(t, s); p != "/implement P.2" {
 		t.Errorf("first prompt %q", p)
@@ -812,7 +820,7 @@ func TestSpawnCoord(t *testing.T) {
 	if code, out, _ := call(t, sf, "spawn", "P.2", "--resume", sid); code != exitOK {
 		t.Fatalf("resume: %d %q", code, out)
 	}
-	if hd, _ := header(sf); hd["handoff"] != "w1:p4" { // R.2 (F22): the old tab, for the wait to close
+	if hd, _ := header(sf); hd["handoff"] != "w1:p4" { // the old tab, for the wait to close
 		t.Errorf("a resume's old tab: handoff=%q", hd["handoff"])
 	}
 	if k, _ := os.ReadFile(filepath.Join(sf, "work", "scratch", "kickoff-P.2.md")); string(k) != "kept\n" {
@@ -823,7 +831,7 @@ func TestSpawnCoord(t *testing.T) {
 	}
 
 	// kick-off executive, no --sid: refused while the old run is open, its
-	// executive gone (R.2, F23) or live.
+	// executive gone or live.
 	code, out, _ = call(t, sf, "spawn", "kick-off", "executive", "work/plans/t.md")
 	if code != exitUsage || noStale(out) != "FAIL precondition: unit P.2 still has a line: the previous run is not closed\n" {
 		t.Fatalf("open unit, its executive gone: %d %q", code, out)
@@ -841,12 +849,25 @@ func TestSpawnCoord(t *testing.T) {
 	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\n", 0o644)
 	write(t, filepath.Join(sf, "work", "plans", "t.md"), strings.Replace(planFixture, "Measure.\n- [ ]", "Measure.\n- [x]", 1), 0o644)
 	reset(t, s)
-	// F38: the kick-off runs kickoff --check and refuses on a FAIL.
+	// V99: a run doc with no sign-off line is refused, the line named; the
+	// ledger, a conductor's doc, needs none.
+	for _, site := range []string{"kick-off", "refresh"} {
+		code, out, _ = call(t, sf, "spawn", site, "executive", "work/plans/u.md")
+		if code != exitUsage || out != "FAIL precondition: work/plans/u.md has no sign-off line: write `signed-off: <YYYY-MM-DD> — <who>` in its §0 (architect SKILL §5), commit it, then rerun\n" {
+			t.Fatalf("%s of an unsigned doc: %d %q", site, code, out)
+		}
+	}
+	write(t, filepath.Join(sf, "work", "ledger.md"), "# ledger\n", 0o644)
+	if _, out, _ = call(t, sf, "spawn", "kick-off", "executive", "work/ledger.md"); strings.Contains(out, "sign-off") {
+		t.Fatalf("the ledger needs no sign-off: %q", out)
+	}
+	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\nsigned-off: 2026-12-01\n", 0o644)
+	// The kick-off runs kickoff --check and refuses on a FAIL.
 	code, out, _ = call(t, sf, "spawn", "kick-off", "executive", "work/plans/u.md")
 	if code != exitUsage || !strings.HasPrefix(out, "FAIL doc prefix: ") || !strings.HasSuffix(out, "FAIL precondition: taco kickoff --check work/plans/u.md FAILs: the doc is not ready to run\n") {
-		t.Fatalf("F38 kick-off: %d %q", code, out)
+		t.Fatalf("kick-off of a doc that fails --check: %d %q", code, out)
 	}
-	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\nCommit prefix: `TT <unit>: …`\n\n#### U.1 One (review point)\nTier: common\nWrites: a.md\nDone: y\n- [ ] `evidence:`\n\n## Step log\n", 0o644)
+	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\nsigned-off: 2026-12-01\nCommit prefix: `TT <unit>: …`\n\n#### U.1 One (review point)\nTier: common\nWrites: a.md\nDone: y\n- [ ] `evidence:`\n\n## Step log\n", 0o644)
 	code, out, _ = call(t, sf, "spawn", "kick-off", "executive", "work/plans/u.md")
 	if code != exitOK || !strings.HasPrefix(out, "OK end t-executive-r0 pane=w1:p5\nOK spawn t-executive-r0 pane=w1:p7 sid=") {
 		t.Fatalf("kick-off: %d %q", code, out)
@@ -857,7 +878,7 @@ func TestSpawnCoord(t *testing.T) {
 		t.Errorf("header: %q", b)
 	}
 	if next(a, "--disallowedTools") != execTools {
-		t.Errorf("F11: the executive keeps ScheduleWakeup: %q", next(a, "--disallowedTools"))
+		t.Errorf("the executive keeps ScheduleWakeup: %q", next(a, "--disallowedTools"))
 	}
 	if lastPrompt(t, s) != "/executive work/plans/u.md" || next(a, "--remote-control") != "t-executive-r0" || !exists(filepath.Join(sf, "work", "scratch", "last-t-executive-r0.txt")) {
 		t.Errorf("prompt, remote or the saved last message: %q", a)
@@ -866,14 +887,14 @@ func TestSpawnCoord(t *testing.T) {
 		t.Errorf("no reviewer sentence: %q", ap)
 	}
 	// refresh executive from that standing header: r1, the old one left to
-	// r1's first wait (G.5: no turn is cut off), its watch marked in takeover=.
+	// r1's first wait (no turn is cut off), its watch marked in takeover=.
 	reset(t, s)
 	live(t, s, "t-executive-r0", "w1 w1:p5")
 	code, out, _ = call(t, sf, "spawn", "refresh", "executive", "work/plans/u.md")
 	if b, _ := os.ReadFile(inv); code != exitOK || strings.Contains(out, "OK end") || !strings.HasPrefix(string(b), "# executive t-executive-r1 ") || !strings.Contains(string(b), " refresh=1 handoff=t-executive-r0 ") || !strings.Contains(string(b), " takeover="+next(a, "--session-id")) {
 		t.Fatalf("refresh: %d %q %q", code, out, b)
 	}
-	// R.1 (F20): an executive that refreshes itself is not left open: its last
+	// An executive that refreshes itself is not left open: its last
 	// message is saved and the new header's handoff= names it for r2's wait.
 	reset(t, s)
 	os.Remove(filepath.Join(sf, "work", "scratch", "last-t-executive-r1.txt"))
@@ -885,14 +906,14 @@ func TestSpawnCoord(t *testing.T) {
 	}
 }
 
-// R.2 (F28): a hand-launched architect, nameless with no prefix title, is
+// A hand-launched architect, nameless with no prefix title, is
 // named <prefix>-caller-<pane>, so the kick-off's handoff= names it and the
-// new executive's wait ends it by taco end. R.2 (F22): a failed executive
+// new executive's wait ends it by taco end. A failed executive
 // start reads and closes its own tab, and the kick-off keeps a recorded tab.
 func TestSpawnNamelessCaller(t *testing.T) {
 	s := spawnEnv(t)
 	sf := withOrigin(t, planProject(t, planFixture))
-	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\nCommit prefix: `TT <unit>: …`\n\n#### U.1 One (review point)\nTier: common\nWrites: a.md\nDone: y\n- [ ] `evidence:`\n\n## Step log\n", 0o644)
+	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\nsigned-off: 2026-12-01\nCommit prefix: `TT <unit>: …`\n\n#### U.1 One (review point)\nTier: common\nWrites: a.md\nDone: y\n- [ ] `evidence:`\n\n## Step log\n", 0o644)
 	write(t, filepath.Join(sf, "work", "scratch", "executive.md"), "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=w1:p9\n", 0o644)
 	write(t, filepath.Join(s, "anon", "a1"), "w1 w1:p1 drafting-the-doc\n", 0o644)
 	write(t, filepath.Join(s, "start-fail"), "", 0o644)
@@ -906,13 +927,13 @@ func TestSpawnNamelessCaller(t *testing.T) {
 	}
 }
 
-// R.3 (F24): the kick-off clears the previous run's scratch once that run is
+// The kick-off clears the previous run's scratch once that run is
 // closed, keeping what a live loop, the new header or the new doc reads.
 func TestSpawnKickoffClears(t *testing.T) {
 	s := spawnEnv(t)
 	old := strings.Replace(strings.Replace(planFixture, "Measure.\n- [ ]", "Measure.\n- [x]", 1), "# T\n", "# T\nBrief: `work/scratch/brief-t.md`, with work/scratch/shared.md.\n", 1)
 	sf := withOrigin(t, planProject(t, old))
-	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\nBrief: work/scratch/shared.md.\nCommit prefix: `TT <unit>: …`\n\n#### U.1 One (review point)\nTier: common\nWrites: a.md\nDone: y\n- [ ] `evidence:`\n\n## Step log\n", 0o644)
+	write(t, filepath.Join(sf, "work", "plans", "u.md"), "# u\nsigned-off: 2026-12-01\nBrief: work/scratch/shared.md.\nCommit prefix: `TT <unit>: …`\n\n#### U.1 One (review point)\nTier: common\nWrites: a.md\nDone: y\n- [ ] `evidence:`\n\n## Step log\n", 0o644)
 	sc := filepath.Join(sf, "work", "scratch")
 	write(t, filepath.Join(sc, "executive.md"), "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=w1:p9 doc=work/plans/t.md base=abc1234\nloop r1 wL /x - -\n", 0o644)
 	gone := []string{"last-w1-p4.txt", "last-t-p-2.txt", "event-P.2.md", "event-handoff-t-p-3.md", "sendback-r2.md", "pr-r2.md", "pr-r2-kid.md", "kickoff-P.2.md", "baseline-P.2.txt", "brief-t.md"}
@@ -940,8 +961,8 @@ func TestSpawnKickoffClears(t *testing.T) {
 	}
 }
 
-// F93: spawn refuses, before any session, a checkout holding a stray branch
-// or off its home branch, in exit's words; F87: a unit's tab names its
+// Spawn refuses, before any session, a checkout holding a stray branch
+// or off its home branch, in exit's words; a unit's tab names its
 // coordinating root.
 func TestSpawnPreconditionBranches(t *testing.T) {
 	s := spawnEnv(t)
@@ -949,9 +970,9 @@ func TestSpawnPreconditionBranches(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	sf := withOrigin(t, spawnFixture(t, t.TempDir(), "spawnfix", ""))
 	write(t, filepath.Join(sf, "work", "scratch", "kickoff-C.1.md"), "k\n", 0o644)
-	gitT(t, sf, "branch", "-q", "feature")
+	wipBranch(t, sf, "feature")
 	code, out, _ := call(t, sf, "spawn", "C.1", "common")
-	if code != exitUsage || out != "FAIL precondition: branches: stray: feature, in "+sf+"\n" || len(startArgs(t, s)) > 1 {
+	if code != exitUsage || out != "FAIL precondition: branches: stray: feature (merge it into main, or drop it: git -C "+sf+" branch -D feature), in "+sf+"\n" || len(startArgs(t, s)) > 1 {
 		t.Errorf("a stray branch: %d %q", code, out)
 	}
 	gitT(t, sf, "checkout", "-q", "feature")
@@ -967,11 +988,11 @@ func TestSpawnPreconditionBranches(t *testing.T) {
 		t.Fatalf("a clean checkout: %d %q", code, out)
 	}
 	if b, _ := os.ReadFile(filepath.Join(s, "tab.args")); !strings.Contains(string(b), "--env\nTACO_ROOT="+sf+"\n") {
-		t.Errorf("F87: the tab's TACO_ROOT: %q", b)
+		t.Errorf("the tab's TACO_ROOT: %q", b)
 	}
 	tmp := filepath.Join(cache, "taco", "tmp")
-	if b, _ := os.ReadFile(filepath.Join(s, "tab.args")); !strings.Contains(string(b), "--env\nCLAUDE_CODE_TMPDIR="+tmp+"\n") || !isDir(tmp) {
-		t.Errorf("F52: the tab's CLAUDE_CODE_TMPDIR on disk: %q", b)
+	if b, _ := os.ReadFile(filepath.Join(s, "tab.args")); !strings.Contains(string(b), "--env\nCLAUDE_CODE_TMPDIR="+tmp+"/") || !isDir(tmp) {
+		t.Errorf("the tab's CLAUDE_CODE_TMPDIR on disk, off the tmpfs: %q", b)
 	}
 }
 
@@ -985,7 +1006,7 @@ func onlyStub(t *testing.T) {
 	}
 }
 
-// onboard B.1 (D4): the onboarding's two sites start with no executive
+// The onboarding's two sites start with no executive
 // header, in a repo with no commit: the onboarding keeps the default style
 // and takes /onboard, refusing once its step log is done; the architect's
 // first start takes its style and no first prompt; a failed start closes its
@@ -1063,7 +1084,7 @@ func TestSpawnOnboardSites(t *testing.T) {
 	}
 }
 
-// custom D8: the update site starts with no executive header, keeps the
+// The update site starts with no executive header, keeps the
 // default style and takes /update; it refuses only once the manifest has
 // nothing pending and the record holds a done line, so a deleted record
 // never stops a pending update's session.
@@ -1115,7 +1136,7 @@ func TestSpawnUpdateSite(t *testing.T) {
 	}
 }
 
-// onboard A10: the branch before the first commit, after it, and detached
+// The branch before the first commit, after it, and detached
 // (HEAD, as rev-parse gave it before).
 func TestBranchOf(t *testing.T) {
 	isolate(t)
@@ -1139,5 +1160,134 @@ func TestBranchOf(t *testing.T) {
 	}
 	if p, msg := prefixOf(d, map[string]any{"prefix": "t"}); p != "t" || msg != "" {
 		t.Errorf("detached prefix: %q %q", p, msg)
+	}
+}
+
+// A resume that hands a session its next unit names a baseline in its OK line
+// and the unit's inventory line; the file it names exists, or the stop gate
+// refuses the GREEN ("FAIL line: no baseline file"). A restart keeps its
+// unit's own.
+func TestSpawnResumeWritesTheBaseline(t *testing.T) {
+	spawnEnv(t)
+	sf := withOrigin(t, spawnFixture(t, t.TempDir(), "spawnfix", ""))
+	write(t, filepath.Join(sf, "work", "scratch", "kickoff-E.1.md"), "k\n", 0o644)
+	code, out, _ := call(t, sf, "spawn", "E.1", "common", "--resume", "0b1c2d3e-0000-4000-8000-00000000abcd")
+	if code != exitOK || !strings.Contains(out, "baseline=work/scratch/baseline-E.1.txt") {
+		t.Fatalf("resume: code %d, out %q", code, out)
+	}
+	bf := filepath.Join(sf, "work", "scratch", "baseline-E.1.txt")
+	if _, err := os.Stat(bf); err != nil {
+		t.Errorf("the OK line names baseline=work/scratch/baseline-E.1.txt, but no such file: %v", err)
+	}
+}
+
+// A resume with --note hands the session its next turn: the skill's prompt
+// naming the kickoff, which carries the note; not a bare restart.
+func TestSpawnResumeNoteAndKickoff(t *testing.T) {
+	s := spawnEnv(t)
+	sf := withOrigin(t, spawnFixture(t, t.TempDir(), "spawnfix", ""))
+	write(t, filepath.Join(sf, "work", "scratch", "kickoff-C.1.md"), "the kickoff\n", 0o644)
+	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK {
+		t.Fatalf("spawn: %d %q", code, out)
+	}
+	sid := unitLine(sf, "C.1")[3]
+	reset(t, s, "t-c-1")
+	nf := filepath.Join(t.TempDir(), "note.txt")
+	write(t, nf, "a send-back: fix the FAIL line\n", 0o644)
+	if code, out, _ := call(t, sf, "spawn", "C.1", "common", "--resume", sid, "--note", nf); code != exitOK {
+		t.Fatalf("--resume --note: %d %q", code, out)
+	}
+	if p := lastPrompt(t, s); p != "/implement C.1 "+resumedWith("work/scratch/kickoff-C.1.md", "") {
+		t.Errorf("the resume's prompt %q", p)
+	}
+	if b, _ := os.ReadFile(filepath.Join(sf, "work", "scratch", "kickoff-C.1.md")); !strings.Contains(string(b), "a send-back: fix the FAIL line") {
+		t.Errorf("the kickoff carries no note: %q", b)
+	}
+}
+
+// A root with a space: every path the start line, the send-back file and
+// the act line's `sh` carry is quoted, so a shell reads each as one word.
+func TestHeadlessSpacedRoot(t *testing.T) {
+	s := spawnEnv(t)
+	pj := strings.Replace(sessionsFixture, `, "headless": false`, "", 1) // absent on common in mode auto is headless (ship D.1)
+	sf := withOrigin(t, spawnFixture(t, filepath.Join(t.TempDir(), "a b"), "spawnfix", pj))
+	write(t, filepath.Join(sf, "work", "scratch", "kickoff-C.1.md"), "the kickoff\n", 0o644)
+	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK {
+		t.Fatalf("spawn: %d %q", code, out)
+	}
+	q := func(p string) string { return "'" + p + "'" }
+	sc := filepath.Join(sf, "work", "scratch")
+	runs, _ := os.ReadFile(filepath.Join(s, "runs"))
+	sh, _ := os.ReadFile(filepath.Join(sc, "stream-C.1.sh"))
+	if !strings.HasSuffix(string(runs), " | tee -a "+q(filepath.Join(sc, "stream-C.1.jsonl"))+"\n") || !strings.Contains(string(runs), " --append-system-prompt-file "+q(filepath.Join(sc, "kickoff-C.1.md"))+" ") {
+		t.Errorf("the start line: %q", runs)
+	}
+	if !strings.HasSuffix(string(sh), " < "+q(filepath.Join(sc, "prompt-C.1.md"))+" | tee -a "+q(filepath.Join(sc, "stream-C.1.jsonl"))+"\n") {
+		t.Errorf("the send-back file: %q", sh)
+	}
+	if a := sendTo(sf, unitLine(sf, "C.1"), "x"); !strings.HasSuffix(a, `herdr pane run w1:p7 "sh `+q(filepath.Join(sc, "stream-C.1.sh"))+`"`) {
+		t.Errorf("the act line: %q", a)
+	}
+}
+
+// D8: a tier with headless starts its unit as claude -p in a new tab's pane
+// by herdr pane run, the stream shown and kept in the unit's scratch, with no
+// agent start; its send-back line waits in stream-<unit>.sh. herdr has no
+// agent of it: agentGet answers from its pane and its log.
+func TestSpawnHeadless(t *testing.T) {
+	s := spawnEnv(t)
+	pj := strings.Replace(sessionsFixture, `, "headless": false`, "", 1) // absent on common in mode auto is headless (ship D.1)
+	sf := withOrigin(t, spawnFixture(t, t.TempDir(), "spawnfix", pj))
+	kf := filepath.Join(sf, "work", "scratch", "kickoff-C.1.md")
+	write(t, kf, "the kickoff\n", 0o644)
+	code, out, _ := call(t, sf, "spawn", "C.1", "common")
+	if code != exitOK || !okSpawn.MatchString(out) {
+		t.Fatalf("spawn: code %d, out %q", code, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s, "start.args")); len(b) > 0 {
+		t.Errorf("a headless unit got an agent start: %q", b)
+	}
+	ul := unitLine(sf, "C.1")
+	stream := filepath.Join(sf, "work", "scratch", "stream-C.1.jsonl")
+	runs, _ := os.ReadFile(filepath.Join(s, "runs"))
+	head := "claude -p --output-format stream-json --verbose --name t-c-1 "
+	if r := string(runs); !strings.HasPrefix(r, head+"--session-id "+ul[3]+" --model claude-opus-5-5 --effort low --permission-mode auto ") ||
+		!strings.HasSuffix(r, " --append-system-prompt-file "+kf+" '/implement C.1' | tee -a "+stream+"\n") || !strings.Contains(r, " --append-system-prompt 'A coordinator session named t-executive-r0") {
+		t.Errorf("the headless start line: %q", r)
+	}
+	sh, _ := os.ReadFile(filepath.Join(sf, "work", "scratch", "stream-C.1.sh"))
+	if r := string(sh); !strings.HasPrefix(r, head+"--resume "+ul[3]+" --model claude-opus-5-5 ") || strings.Contains(r, "--append-system-prompt") ||
+		!strings.HasSuffix(r, " < "+filepath.Join(sf, "work", "scratch", "prompt-C.1.md")+" | tee -a "+stream+"\n") {
+		t.Errorf("the send-back line: %q", r)
+	}
+	if !exists(stream) {
+		t.Errorf("no stream kept at %s", stream)
+	}
+	// Its state is its pane's and its log's: working until its SessionEnd,
+	// then idle; gone with its pane.
+	e := &env{cwd: sf, getenv: os.Getenv}
+	write(t, filepath.Join(s, "pane-w1:p7"), "w1 "+sf+" claude unknown\n", 0o644)
+	if st := agentStatus(e, "t-c-1"); st != "working" {
+		t.Errorf("a headless unit running reads %q", st)
+	}
+	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitFail || !strings.Contains(out, "FAIL live") {
+		t.Errorf("a second spawn of a live headless unit: %d %q", code, out)
+	}
+	logRecs(t, sf, ul[3], `{"kind":"event","event":"SessionStart","t":"`+ts(0)+`"}`, stopRec(2), `{"kind":"event","event":"SessionEnd","f":{"reason":"other"},"t":"`+ts(0)+`"}`)
+	if st := agentStatus(e, "t-c-1"); st != "idle" {
+		t.Errorf("a headless unit ended reads %q", st)
+	}
+	os.Remove(filepath.Join(s, "pane-w1:p7"))
+	if st := agentStatus(e, "t-c-1"); st != "gone" {
+		t.Errorf("a headless unit whose pane is gone reads %q", st)
+	}
+	// headless false is interactive: an agent start, and the stream goes.
+	pj = sessionsFixture
+	write(t, filepath.Join(sf, projectJSON), pj, 0o644)
+	gitT(t, sf, "commit", "-q", "-am", "interactive")
+	gitT(t, sf, "push", "-q")
+	dropUnitLine(sf, "C.1")
+	if code, out, _ := call(t, sf, "spawn", "C.1", "common"); code != exitOK || len(startArgs(t, s)) < 2 || exists(stream) {
+		t.Errorf("an interactive spawn: %d %q, stream kept %v", code, out, exists(stream))
 	}
 }

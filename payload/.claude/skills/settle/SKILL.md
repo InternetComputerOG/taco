@@ -70,7 +70,7 @@ Git state.
 
 The final message is the readiness block alone
 (`references/readiness-report.md`), bounded by `references/verdicts.md`. Its
-keys are the block's seven, no other. A pass's `resolved:` also gives the
+keys are the block's eight, no other. A pass's `resolved:` also gives the
 counts, items closed and items opened by this pass; a pass that ends with more
 open than it started has not settled anything, and its verdict says so. Its
 `checks:` also gives the doc's exit test, criterion by criterion, each with

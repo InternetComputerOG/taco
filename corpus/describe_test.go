@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// D6: describe's route resolves a locked corpus, by key and by file name,
-// with unpadded rows and no hint line (I97).
+// describe's route resolves a locked corpus, by key and by file name,
+// with unpadded rows and no hint line.
 func TestRouteResolves(t *testing.T) {
 	root := corpusTree(t, tocNoRev)
 	lock(t, root, LockOptions{})
@@ -23,7 +23,7 @@ func TestRouteResolves(t *testing.T) {
 	}
 }
 
-// I98: no closing status line; an item anchor is named as one.
+// No closing status line; an item anchor is named as one.
 func TestSpan(t *testing.T) {
 	root := corpusTree(t, tocNoRev)
 	lock(t, root, LockOptions{})

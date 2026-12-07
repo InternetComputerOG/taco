@@ -53,7 +53,15 @@ func usageErr(t *testing.T, what string, code int, out, errOut, want string) {
 	}
 }
 
-const readyAct = ": start its merge unit by loops.md §6 (a conflicted verdict is a send-back, §7), then taco wait"
+// readyDirty is READY's act text where the conductor's checkout is not clean (D3).
+// teardownText is MERGED's act text where the wait does not tear down (D3).
+func teardownText(run string) string {
+	return ": the teardown by loops.md §8 (taco teardown " + run + ", then the record line, pushed), then taco wait"
+}
+
+func readyDirty(run string) string {
+	return ": the checkout is not clean: start its merge unit M-" + run + " by loops.md §6, then taco wait"
+}
 
 func gh(t *testing.T, s, slug, body string) {
 	write(t, filepath.Join(s, "gh", strings.ReplaceAll(slug, "/", "_")), body, 0o644)
@@ -229,34 +237,34 @@ func TestLoop(t *testing.T) {
 	write(t, filepath.Join(s, "status-t-r1-architect"), "working", 0o644)
 	ph, kh := gitOut(par, "rev-parse", "HEAD"), gitOut(kid, "rev-parse", "HEAD")
 	gh(t, s, "o/par", `[{"number":2,"state":"OPEN","headRefOid":"`+ph+`"}]`)
-	expectWait("a partial set is no event", exitFail, timeoutLine)
+	expectWait("a partial set is no event", exitOK, timeoutLine)
 	gh(t, s, "o/kid", `[{"number":1,"state":"CLOSED","headRefOid":"ccccccc"},{"number":3,"state":"OPEN","headRefOid":"`+kh+`"}]`)
 	// F30: READY waits for loops.md §6's merge condition: the loop's session
 	// idle or done, no unit line and handoff=- in its own inventory.
-	expectWait("F30: a complete set with the loop's session working is no event", exitFail, timeoutLine)
+	expectWait("F30: a complete set with the loop's session working is no event", exitOK, timeoutLine)
 	write(t, filepath.Join(s, "status-t-r1-architect"), "done", 0o644)
 	lh0 := filepath.Join(r3, "par", "work", "scratch", "executive.md")
 	write(t, lh0, "# executive t-r1-architect x started=- progress=- handoff=t-r1-executive-r1\n", 0o644)
 	live(t, s, "t-r1-executive-r1", "wL wL:p8")
 	write(t, filepath.Join(s, "status-t-r1-executive-r1"), "working", 0o644)
-	expectWait("F30: a handoff standing (its session working) is no event", exitFail, timeoutLine)
+	expectWait("F30: a handoff standing (its session working) is no event", exitOK, timeoutLine)
 	os.Remove(filepath.Join(s, "live", "t-r1-executive-r1"))
 	os.Remove(filepath.Join(s, "status-t-r1-executive-r1"))
 	write(t, lh0, "# executive t-r1-architect x started=- progress=- handoff=-\nU.1 t-u-1 w1:p3 "+coordSID+" par 2026-01-01T00:00:00Z work 0 - 0\n", 0o644)
-	expectWait("F30: a unit line in the loop is no event", exitFail, timeoutLine)
+	expectWait("F30: a unit line in the loop is no event", exitOK, timeoutLine)
 	// F42: a handoff stands only while its session works or asks, so READY
 	// fires beside an idle kick-off architect (which the loop's wait ends).
 	write(t, lh0, "# executive t-r1-architect x started=- progress=- handoff=t-r1-old-architect\n", 0o644)
 	live(t, s, "t-r1-old-architect", "wL wL:p6")
-	ready := "READY r1 par#2@" + ph[:7] + " kid#3@" + kh[:7] + " merge-tree par=clean kid=clean" + readyAct + "\n"
+	ready := "READY r1 par#2@" + ph[:7] + " kid#3@" + kh[:7] + " merge-tree par=clean kid=clean" + readyDirty("r1") + "\n"
 	expectWait("a complete set is READY, with merge-tree's verdict", exitOK, ready)
 	os.Remove(filepath.Join(s, "live", "t-r1-old-architect"))
-	expectWait("F44: a READY comes again while its pull requests stand at the same heads", exitOK, ready)
+	expectWait("V98: a READY told is not told again while its pull requests stand", exitOK, timeoutLine)
 	if seenOf("r1") != "ready:par#2@"+ph[:7]+",ready:kid#3@"+kh[:7] {
 		t.Errorf("<seen>: %q", seenOf("r1"))
 	}
 	write(t, filepath.Join(s, "status-t-r1-architect"), "working", 0o644)
-	expectWait("F44: not once the loop works again", exitFail, timeoutLine)
+	expectWait("F44: not once the loop works again", exitOK, timeoutLine)
 	// H.2: a second loop asks while r1's READY stands reported.
 	r5 := filepath.Join(base, "t-r5")
 	gitT(t, base, "init", "-q", filepath.Join(r5, "par"))
@@ -266,42 +274,50 @@ func TestLoop(t *testing.T) {
 	write(t, filepath.Join(s, "status-t-r5-architect"), "idle", 0o644)
 	live(t, s, "t-r5-architect", "wL wL:p9")
 	write(t, inv, whdr+"loop r1 wL "+r3+" kid "+seenOf("r1")+"\nloop r5 wL "+r5+" - -\n", 0o644)
-	expectWait("H.2: the ask", exitOK, "ASK r5 a1 "+ask+": route it by loops.md §6, then taco wait\n")
-	expectWait("H.2: a new event first; r5's READY", exitOK, "READY r5 par#2@"+ph[:7]+" merge-tree par=clean"+readyAct+"\n")
-	expectWait("F44: the unanswered ask comes again first", exitOK, "ASK r5 a1 "+ask+": route it by loops.md §6, then taco wait\n")
+	expectWait("H.2: the ask", exitOK, "ASK r5 a1 "+ask+": route it by your doc's triage (loops.md §6); a child fix is a C-r5-a1 unit on main, then the sync S-r5-a1, then herdr agent prompt <the loop's executive> \"<the child sha>\"; then taco wait\n")
+	expectWait("H.2: a new event first; r5's READY", exitOK, "READY r5 par#2@"+ph[:7]+" merge-tree par=clean"+readyDirty("r5")+"\n")
+	expectWait("V98: the unanswered ask told is not told again", exitOK, timeoutLine)
 	write(t, ask, "ask a1\nanswer abc1234\n", 0o644)
 	os.Remove(ask)
 	write(t, filepath.Join(r5, "par", "work", "scratch", "asks", "a2.md"), "ask a2\nanswer abc1234\n", 0o644)
-	expectWait("F44: the ask answered, r5's READY comes again", exitOK, "READY r5 par#2@"+ph[:7]+" merge-tree par=clean"+readyAct+"\n")
+	expectWait("V98: the ask answered, r5's READY is not told again", exitOK, timeoutLine)
 	write(t, filepath.Join(s, "status-t-r5-architect"), "working", 0o644)
-	expectWait("H.2: an answered ask is no event", exitFail, timeoutLine)
+	expectWait("H.2: an answered ask is no event", exitOK, timeoutLine)
 	os.RemoveAll(r5)
 	write(t, filepath.Join(s, "status-t-r1-architect"), "done", 0o644)
 	write(t, inv, whdr+line, 0o644)
 	gh(t, s, "o/kid", `[{"number":3,"state":"MERGED","headRefOid":"`+kh+`"}]`)
-	expectWait("a merged child with the parent open is READY", exitOK, "READY r1 par#2@"+ph[:7]+" kid#3@"+kh[:7]+" merge-tree par=clean kid=merged"+readyAct+"\n")
+	expectWait("a merged child with the parent open is READY", exitOK, "READY r1 par#2@"+ph[:7]+" kid#3@"+kh[:7]+" merge-tree par=clean kid=merged"+readyDirty("r1")+"\n")
 	os.Remove(filepath.Join(s, "gh", "o_par"))
 	os.Remove(filepath.Join(s, "gh", "o_kid"))
 	write(t, filepath.Join(s, "gh-fail"), "", 0o644)
-	expectWait("a failed gh call is an ERROR", exitFail, "ERROR par: gh: HTTP 502\n")
+	// V97: a failed gh call is retried, and is no event inside netSpan;
+	// the refusal (D3): one failing past netSpan is the ERROR.
+	pause := netPause
+	netPause = 0
+	expectWait("V97: a failed gh call inside its span is no event", exitOK, timeoutLine)
+	netFails["gh o/par"] = time.Now().Add(-netSpan - time.Minute)
+	expectWait("V97: a gh call failing past its span is an ERROR", exitFail, "ERROR par: gh: HTTP 502 (failing for 10m0s)\n")
+	netPause = pause
 	os.Remove(filepath.Join(s, "gh-fail"))
+	delete(netFails, "gh o/par")
 	write(t, filepath.Join(s, "status-t-r1-architect"), "blocked", 0o644)
-	expectWait("blocked at one poll is no event", exitFail, timeoutLine)
+	expectWait("blocked at one poll is no event", exitOK, timeoutLine)
 	expectWait("blocked at two polls running is BLOCKED", exitOK, "BLOCKED r1 t-r1-architect: record a finding and an OPEN: for the developer by loops.md §6, pressing nothing in t-r1-architect; then taco wait\n")
-	expectWait("F44: BLOCKED comes again while blocked", exitOK, "BLOCKED r1 t-r1-architect: record a finding and an OPEN: for the developer by loops.md §6, pressing nothing in t-r1-architect; then taco wait\n")
+	expectWait("V98: BLOCKED is not told again while blocked", exitOK, timeoutLine)
 	write(t, filepath.Join(s, "status-t-r1-architect"), "done", 0o644)
 	// F54: the loop's session idle with its own taco wait in the background
 	// (its last Stop's background_tasks over "[]") waits on no developer.
 	lsid := "22222222-3333-4444-8555-666666666666"
 	write(t, lh0, "# executive t-r1-architect "+lsid+" started=- progress=- handoff=-\n", 0o644)
 	logRecs(t, filepath.Join(r3, "par"), lsid, stopRec(150), gateRec("pass"))
-	expectWait("F54: idle beside its own background wait is no ALLWAIT", exitFail, timeoutLine)
+	expectWait("F54: idle beside its own background wait is no ALLWAIT", exitOK, timeoutLine)
 	// R.1 (F21): the architect before any header holds its sid, idle beside
 	// its own background review agent, found by its log's herdr SessionStart.
 	asid := "33333333-4444-4555-8666-777777777777"
 	write(t, lh0, "# executive t-r1-architect x started=- progress=- handoff=-\n", 0o644)
 	logRecs(t, filepath.Join(r3, "par"), asid, `{"kind":"herdr","event":"SessionStart","f":{"name":"t-r1-architect"},"t":"`+ts(0)+`"}`, stopRec(150))
-	expectWait("R.1: the header-less architect beside its background agent is no ALLWAIT", exitFail, timeoutLine)
+	expectWait("R.1: the header-less architect beside its background agent is no ALLWAIT", exitOK, timeoutLine)
 	logRecs(t, filepath.Join(r3, "par"), asid, stopRec(2))
 	// R.1 (F21): a sign-off the build order's How to use delegates is its
 	// architect's, never the developer's.
@@ -310,7 +326,7 @@ func TestLoop(t *testing.T) {
 	write(t, bof, strings.Replace(string(bob), "## Runs", "## How to use\n\nSign-off is delegated to each run's architect.\n\n## Runs", 1), 0o644)
 	noWait := strings.Split(seenOf("r1"), ",") // each check stands alone, not on ALLWAIT's once
 	setLoopSeen(par, "r1", slices.DeleteFunc(noWait, func(k string) bool { return k == "-" || strings.HasPrefix(k, "wait:") }))
-	expectWait("R.1: a delegated sign-off is no ALLWAIT", exitFail, timeoutLine)
+	expectWait("R.1: a delegated sign-off is no ALLWAIT", exitOK, timeoutLine)
 	sgl := filepath.Join(r3, "par", "work", "scratch", "stop-gate.log")
 	write(t, sgl, "2026-01-01T00:00:00Z exempt: needs-human the public name\n", 0o644)
 	expectWait("R.1: a delegated architect's declared question is the developer's", exitOK, "ALLWAIT r1 t-r1-architect question-or-stop"+allwaitAct+"\n")
@@ -318,23 +334,25 @@ func TestLoop(t *testing.T) {
 	setLoopSeen(par, "r1", slices.DeleteFunc(strings.Split(seenOf("r1"), ","), func(k string) bool { return k == "-" || strings.HasPrefix(k, "wait:") }))
 	write(t, bof, strings.Replace(string(bob), "## Runs", "## How to use\n\nSign-off is not delegated.\n\n## Runs", 1), 0o644)
 	expectWait("R.1: sign-off not delegated is the developer's", exitOK, "ALLWAIT r1 t-r1-architect sign-off"+allwaitAct+"\n")
-	setLoopSeen(par, "r1", slices.DeleteFunc(strings.Split(seenOf("r1"), ","), func(k string) bool { return k == "-" || strings.HasPrefix(k, "wait:") }))
+	os.Remove(filepath.Join(par, "work", "scratch", "allwait.md")) // each check stands alone, not on ALLWAIT's once
 	write(t, bof, string(bob), 0o644)
 	write(t, lh0, "# executive t-r1-architect "+lsid+" started=- progress=- handoff=-\n", 0o644)
 	logRecs(t, filepath.Join(r3, "par"), lsid, stopRec(2), gateRec("pass"))
 	expectWait("F30: every loop done (herdr's unseen idle) and no unit live: ALLWAIT", exitOK, "ALLWAIT r1 t-r1-architect sign-off"+allwaitAct+"\n")
-	expectWait("ALLWAIT once", exitFail, timeoutLine)
-	if !strings.HasSuffix(seenOf("r1"), ",wait:t-r1-architect") {
-		t.Errorf("<seen> after ALLWAIT: %q", seenOf("r1"))
+	if out := waitHeld(t, par, nil); out != killedLine {
+		t.Errorf("ALLWAIT once, and it holds the wait past --timeout (W.1): %q", out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(par, "work", "scratch", "allwait.md")); string(b) != "ALLWAIT r1 t-r1-architect sign-off" {
+		t.Errorf("the set told, after ALLWAIT: %q", b)
 	}
 	write(t, filepath.Join(s, "status-t-r1-architect"), "working", 0o644)
 	lh := filepath.Join(r3, "par", "work", "scratch", "executive.md")
 	write(t, lh, "# executive t-r1-executive-r1 x started=- progress=- cleared=0 refresh=0 handoff=-\n", 0o644)
 	expectWait("the loop's current session absent is GONE", exitOK, "GONE r1 t-r1-executive-r1: restart t-r1-executive-r1 by loops.md §8 (taco spawn restart), then taco wait\n")
-	expectWait("F44: GONE comes again while not live", exitOK, "GONE r1 t-r1-executive-r1: restart t-r1-executive-r1 by loops.md §8 (taco spawn restart), then taco wait\n")
+	expectWait("V98: GONE is not told again while not live", exitOK, timeoutLine)
 	live(t, s, "t-r1-executive-r1", "wL wL:p8")
 	write(t, filepath.Join(s, "status-t-r1-executive-r1"), "working", 0o644)
-	expectWait("F44: not once live", exitFail, timeoutLine)
+	expectWait("F44: not once live", exitOK, timeoutLine)
 	other := t.TempDir()
 	gitT(t, other, "init", "-q")
 	live(t, s, "t-r1-executive-r1", "wL wL:p8 "+other)
@@ -364,7 +382,10 @@ func TestLoop(t *testing.T) {
 	expectFail(t, "a pull request not MERGED", code, out, "reads OPEN, not MERGED")
 	gh(t, s, "o/kid", `[{"number":3,"state":"MERGED"}]`)
 	write(t, inv, hdr+line+"loop r7 w9 /q - -\n", 0o644)
-	if code, out, _ = td("r1"); code != exitOK || out != "OK teardown r1\n" {
+	// The run's close: a folder of a session that ran in the loop goes, one
+	// of a session on main stays.
+	inLoop, onMain := tmpFolder(t, coordSID, filepath.Join(r3, "par"), 0), tmpFolder(t, fakeSID("9"), par, 0)
+	if code, out, _ = td("r1"); code != exitOK || out != "tmp "+filepath.Dir(inLoop)+": removed "+coordSID+" (4 B); kept none\nOK teardown r1\n" || exists(inLoop) || !exists(onMain) {
 		t.Fatalf("teardown: %d %q", code, out)
 	}
 	if exists(r3) || gitOut(par, "branch", "--list", "run/r1") != "" || gitOut(kid, "branch", "--list", "run/r1") != "" {
@@ -457,12 +478,12 @@ func TestLoopMirror(t *testing.T) {
 	write(t, filepath.Join(s, "status-t-r2-architect"), "idle", 0o644)
 	h := func(r string) string { return gitOut(filepath.Join(base, r), "rev-parse", "HEAD") }
 	// R.4 (F33): an ask reported and unanswered waits on the conductor's
-	// route, never on the developer: it comes again, not ALLWAIT.
+	// route, never on the developer: it is told once, and is no ALLWAIT.
 	ask := filepath.Join(r4, "hw", "par4", "work", "scratch", "asks", "a1.md")
 	write(t, ask, "ask a1 unit=U.2 blocks=U.3\nneed: the child script takes --x\n", 0o644)
-	askEv := "ASK r2 a1 " + ask + ": route it by loops.md §6, then taco wait\n"
-	for _, what := range []string{"the ask", "R.4: a standing ask is no ALLWAIT"} {
-		if _, out, _ := call(t, p, "wait", "--timeout", "0"); out != askEv {
+	askEv := "ASK r2 a1 " + ask + ": route it by your doc's triage (loops.md §6); a child fix is a C-r2-a1 unit on main, then the sync S-r2-a1, then herdr agent prompt <the loop's executive> \"<the child sha>\"; then taco wait\n"
+	for _, what := range []string{"the ask", "R.4: a standing ask is no ALLWAIT, nor told again"} {
+		if _, out, _ := call(t, p, "wait", "--timeout", "0"); out != map[bool]string{true: askEv, false: timeoutLine}[what == "the ask"] {
 			t.Errorf("%s: %q", what, out)
 		}
 	}
@@ -470,9 +491,9 @@ func TestLoopMirror(t *testing.T) {
 	// R.4 (F33), the osbase shape: the parent's pull request open, and two
 	// children with no pull request and no commit beyond origin/main.
 	gh(t, s, "o/par4", `[{"number":5,"state":"OPEN","headRefOid":"`+h("hw/par4")+`"}]`)
-	parOnly := "READY r2 hw/par4#5@" + h("hw/par4")[:7] + " merge-tree hw/par4=clean" + readyAct + "\n"
-	for _, what := range []string{"R.4: READY counts only the repos the loop changed", "R.4: the reported READY comes again, not ALLWAIT"} {
-		if _, out, _ := call(t, p, "wait", "--timeout", "0"); out != parOnly {
+	parOnly := "READY r2 hw/par4#5@" + h("hw/par4")[:7] + " merge-tree hw/par4=clean" + readyDirty("r2") + "\n"
+	for _, what := range []string{"R.4: READY counts only the repos the loop changed", "R.4: the reported READY is not told again, nor ALLWAIT"} {
+		if _, out, _ := call(t, p, "wait", "--timeout", "0"); out != map[bool]string{true: parOnly, false: timeoutLine}[strings.HasPrefix(what, "R.4: READY counts")] {
 			t.Errorf("%s: %q", what, out)
 		}
 	}
@@ -486,7 +507,7 @@ func TestLoopMirror(t *testing.T) {
 		t.Errorf("H.1, R.4: a changed deep child with no pull request is no READY: %q", out)
 	}
 	gh(t, s, "o/repo4", `[{"number":7,"state":"OPEN","headRefOid":"`+h("tw/repo4")+`"}]`)
-	if _, out, _ := call(t, p, "wait", "--timeout", "0"); out != "READY r2 hw/par4#5@"+h("hw/par4")[:7]+" hw/sib4#6@"+h("hw/sib4")[:7]+" tw/repo4#7@"+h("tw/repo4")[:7]+" merge-tree hw/par4=clean hw/sib4=clean tw/repo4=clean"+readyAct+"\n" {
+	if _, out, _ := call(t, p, "wait", "--timeout", "0"); out != "READY r2 hw/par4#5@"+h("hw/par4")[:7]+" hw/sib4#6@"+h("hw/sib4")[:7]+" tw/repo4#7@"+h("tw/repo4")[:7]+" merge-tree hw/par4=clean hw/sib4=clean tw/repo4=clean"+readyDirty("r2")+"\n" {
 		t.Errorf("H.1: READY by path: %q", out)
 	}
 	for _, r := range []string{"o/par4", "o/sib4", "o/repo4"} {
@@ -524,7 +545,7 @@ func TestWaitLoopMerge(t *testing.T) {
 	write(t, inv, "# executive t-executive-r0 x started=- progress=- handoff=- doc=work/plans/w.md seen=CLOSEOUT:X.1\n", 0o644)
 	write(t, filepath.Join(s, "status-t-r2-architect"), "working", 0o644)
 	code, out, _ := call(t, par, "wait", "--timeout", "0")
-	if code != exitFail || !regexp.MustCompile(`^OK row r2 running commit=[0-9a-f]+\nOK start-loop r2 ws=wL dir=`+regexp.QuoteMeta(filepath.Join(base, "t-r2"))+` architect=t-r2-architect sid=[0-9a-f-]{36} children=-\n`+timeoutLine+`$`).MatchString(out) {
+	if code != exitOK || !regexp.MustCompile(`^OK row r2 running commit=[0-9a-f]+\nOK start-loop r2 ws=wL dir=`+regexp.QuoteMeta(filepath.Join(base, "t-r2"))+` architect=t-r2-architect sid=[0-9a-f-]{36} children=-\n`+timeoutLine+`$`).MatchString(out) {
 		t.Fatalf("wait starts r2, not the serial r3: %d %q", code, out)
 	}
 	if b, _ := os.ReadFile(inv); !strings.HasSuffix(string(b), "\nloop r2 wL "+filepath.Join(base, "t-r2")+" - -\n") {
@@ -545,16 +566,27 @@ func TestWaitLoopMerge(t *testing.T) {
 	write(t, filepath.Join(wt, "work", "plans", "l.md"), waitDoc, 0o644)
 	linv := filepath.Join(wt, "work", "scratch", "executive.md")
 	write(t, linv, "# executive t-r2-architect x started=- progress=- handoff=- doc=work/plans/l.md\n", 0o644)
-	if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitFail || out != timeoutLine {
+	if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || out != timeoutLine {
 		t.Errorf("F83: READY while the loop's doc names a NEXT row: %d %q", code, out)
 	}
 	os.Remove(linv)
 	os.Remove(filepath.Join(wt, "work", "plans", "l.md"))
-	if _, out, _ := call(t, par, "wait", "--timeout", "0"); out != "READY r2 par#4@"+h1[:7]+" merge-tree par=clean"+readyAct+"\n" {
+	// D3: the conductor's checkout not clean is the event; the wait starts nothing.
+	write(t, filepath.Join(par, "stray.txt"), "", 0o644)
+	if _, out, _ := call(t, par, "wait", "--timeout", "0"); out != "READY r2 par#4@"+h1[:7]+" merge-tree par=clean"+readyDirty("r2")+"\n" {
 		t.Errorf("READY, clean: %q", out)
 	}
-	if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || out != "READY r2 par#4@"+h1[:7]+" merge-tree par=clean"+readyAct+"\n" {
-		t.Errorf("F44: READY again, its saved text: %d %q", code, out)
+	if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || out != timeoutLine {
+		t.Errorf("V98: READY told once: %d %q", code, out)
+	}
+	// V98: a log-only push (work/ files alone) is no new READY.
+	write(t, filepath.Join(wt, "work", "log.md"), "a step\n", 0o644)
+	gitT(t, wt, "add", "work/log.md")
+	gitT(t, wt, "commit", "-q", "-m", "T L.1: log")
+	gitT(t, wt, "push", "-q", "origin", "run/r2")
+	gh(t, s, "o/par", `[{"number":4,"state":"OPEN","headRefOid":"`+gitOut(wt, "rev-parse", "HEAD")+`"}]`)
+	if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || out != timeoutLine {
+		t.Errorf("V98: READY on a log-only push: %d %q", code, out)
 	}
 	write(t, filepath.Join(par, "f.txt"), "main\n", 0o644)
 	gitT(t, par, "add", "f.txt")
@@ -562,7 +594,7 @@ func TestWaitLoopMerge(t *testing.T) {
 	gitT(t, par, "push", "-q", "origin", "main")
 	h2 := head("loop 2\n")
 	gh(t, s, "o/par", `[{"number":4,"state":"OPEN","headRefOid":"`+h2+`"}]`)
-	if _, out, _ := call(t, par, "wait", "--timeout", "0"); out != "READY r2 par#4@"+h2[:7]+" merge-tree par=f.txt"+readyAct+"\n" {
+	if _, out, _ := call(t, par, "wait", "--timeout", "0"); out != "READY r2 par#4@"+h2[:7]+" merge-tree par=f.txt"+": a conflicted verdict: send it back by loops.md §7, then taco wait"+"\n" {
 		t.Errorf("READY at a new head, conflicted: %q", out)
 	}
 	// F49: a unit held by its usage limit holds only NEXT spawns: READY prints.
@@ -574,13 +606,20 @@ func TestWaitLoopMerge(t *testing.T) {
 	if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || !strings.HasPrefix(out, "READY r2 par#4@"+h3[:7]+" ") {
 		t.Errorf("F49: READY beside a held unit: %d %q", code, out)
 	}
-	// F84: every pull request merged is MERGED, once and again while it
+	// V98: a READY told beside a live unit is told once more when none is.
+	write(t, inv, string(b), 0o644)
+	for i, want := range []string{"READY r2 par#4@" + h3[:7] + " ", timeoutLine} {
+		if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || !strings.HasPrefix(out, want) {
+			t.Errorf("V98: deferred READY, pass %d: %d %q", i, code, out)
+		}
+	}
+	// F84: every pull request merged is MERGED, once and not again while it
 	// stands, never ALLWAIT; gh is asked once, not on each pass.
 	write(t, inv, string(b), 0o644)
 	gh(t, s, "o/par", `[{"number":4,"state":"MERGED","headRefOid":"`+h3+`"}]`)
 	os.Remove(filepath.Join(s, "gh.calls"))
 	for i := 0; i < 10; i++ {
-		if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || out != "MERGED r2: taco teardown r2, then taco wait\n" {
+		if code, out, _ := call(t, par, "wait", "--timeout", "0"); code != exitOK || out != map[bool]string{true: "MERGED r2: the checkout is not clean" + teardownText("r2") + "\n", false: timeoutLine}[i == 0] {
 			t.Errorf("F84: pass %d: %d %q", i, code, out)
 		}
 	}
@@ -619,5 +658,351 @@ func TestSignoffDelegated(t *testing.T) {
 		if got := signoffDelegated(bo, "r1"); got != c.want {
 			t.Errorf("How to use %q, brief %q: delegated=%v, want %v", c.how, c.brief, got, c.want)
 		}
+	}
+}
+
+// F15: a merge unit of this checkout rewriting project.json (read mid-way,
+// no prefix) is a skipped pass; the refusal (D3): with no unit live, it is
+// the ERROR.
+func TestLoopProjectJSONMidRewrite(t *testing.T) {
+	d := t.TempDir()
+	write(t, filepath.Join(d, projectJSON), "{}\n", 0o644)
+	loop := "# executive t-executive-r0 started=- progress=- handoff=-\nloop r1 wL " + filepath.Join(d, "t-r1") + " - -\n"
+	inv := filepath.Join(d, "work", "scratch", "executive.md")
+	write(t, inv, loop+"M-r1 t-m-r1 w1:p9 "+coordSID+" "+filepath.Base(d)+" 2026-12-02T00:00:00Z work 0 - 0\n", 0o644)
+	e := &env{stdout: &strings.Builder{}, cwd: d, getenv: os.Getenv}
+	if ev, code := loopEvent(e, d, false); ev != "" || code != exitOK {
+		t.Errorf("beside a live unit, a skipped pass: %d %q", code, ev)
+	}
+	write(t, inv, loop, 0o644)
+	if ev, code := loopEvent(e, d, true); ev != "ERROR loop r1: no prefix in "+projectJSON || code != exitFail {
+		t.Errorf("no unit live: the ERROR: %d %q", code, ev)
+	}
+}
+
+// V97: a passing network fault on the loop's GitHub read ("Post
+// https://api.github.com/graphql: net/http: TLS handshake timeout") is
+// retried within the pass before it is an error.
+func TestGhRetry(t *testing.T) {
+	bin, state := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(bin, "gh"), "#!/usr/bin/env bash\n"+
+		"n=$(cat \""+state+"/n\" 2>/dev/null || echo 0); echo $((n+1)) > \""+state+"/n\"\n"+
+		"[ \"$n\" = 0 ] && { echo 'Post \"https://api.github.com/graphql\": net/http: TLS handshake timeout' >&2; exit 1; }\n"+
+		"echo '[]'\n", 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ghSeen = map[string]ghAnswer{}
+	if out, err := ghPRs("o/r", "r1"); err != nil {
+		t.Fatalf("one TLS timeout is retried: %v %q", err, out)
+	}
+}
+
+// V98: an event printed is not printed again while its state stands. A
+// conductor that routed a loop's ask re-arms before the loop writes its
+// answer: the re-armed wait does not print the same ASK.
+func TestWaitAskNotReprinted(t *testing.T) {
+	bo := "# Build order\n\n## Runs\n\n| run | prefix | brief | doc | status |\n|---|---|---|---|---|\n| r1 | R | Brief: r1 | — | running |\n"
+	base, s := loopFixture(t, `{"build_order":"work/build-order.md"}`, bo, "par")
+	par := filepath.Join(base, "par")
+	old := waitPoll
+	waitPoll = 10 * time.Millisecond
+	defer func() { waitPoll = old }()
+	write(t, filepath.Join(par, "work", "plans", "w.md"), strings.ReplaceAll(waitDoc, "- [ ]", "- [x]"), 0o644)
+	wt := filepath.Join(base, "t-r1", "par")
+	gitT(t, par, "worktree", "add", "-q", "-b", "run/r1", wt)
+	write(t, filepath.Join(wt, "work", "scratch", "executive.md"), "# executive t-r1-executive-r0 x started=- progress=- handoff=-\n", 0o644)
+	write(t, filepath.Join(wt, "work", "plans", "r1-implementation.md"), "signed-off: 2026-12-01\n", 0o644)
+	live(t, s, "t-r1-executive-r0", "wL wL:p1")
+	write(t, filepath.Join(s, "status-t-r1-executive-r0"), "working", 0o644)
+	write(t, filepath.Join(wt, "work", "scratch", "asks", "q1.md"), "ask q1 unit=L.1 blocks=-\n", 0o644)
+	write(t, filepath.Join(par, "work", "scratch", "executive.md"), "# executive t-executive-r2 x started=- progress=- cleared=0 refresh=1 handoff=- doc=work/plans/w.md\nloop r1 wL "+filepath.Join(base, "t-r1")+" - -\n", 0o644)
+	if _, out, _ := call(t, par, "wait", "--timeout", "0"); !strings.HasPrefix(out, "ASK r1 q1 ") {
+		t.Fatalf("the ASK: %q", out)
+	}
+	if _, out, _ := call(t, par, "wait", "--timeout", "0"); strings.HasPrefix(out, "ASK r1 q1 ") {
+		t.Errorf("the ASK acted on, printed again by the re-armed wait: %q", out)
+	}
+}
+
+// V96: ALLWAIT is told once per set of loops and reasons: a loop that takes
+// a turn and settles back to the same wait is not news.
+func TestAllwaitOncePerSet(t *testing.T) {
+	bo := "# Build order\n\n## Runs\n\n| run | prefix | brief | doc | status |\n|---|---|---|---|---|\n| r1 | R | Brief: r1 | — | running |\n| r2 | R | Brief: r2 | — | running |\n"
+	base, s := loopFixture(t, `{"build_order":"work/build-order.md"}`, bo, "par")
+	par := filepath.Join(base, "par")
+	old := waitPoll
+	waitPoll = 10 * time.Millisecond
+	defer func() { waitPoll = old }()
+	write(t, filepath.Join(par, "work", "plans", "w.md"), strings.ReplaceAll(waitDoc, "- [ ]", "- [x]"), 0o644)
+	inv := "# executive t-executive-r2 x started=- progress=- cleared=0 refresh=1 handoff=- doc=work/plans/w.md\n"
+	for _, r := range []string{"r1", "r2"} {
+		wt := filepath.Join(base, "t-"+r, "par")
+		gitT(t, par, "worktree", "add", "-q", "-b", "run/"+r, wt)
+		write(t, filepath.Join(wt, "work", "scratch", "executive.md"), "# executive t-"+r+"-executive-r0 x started=- progress=- handoff=-\n", 0o644)
+		write(t, filepath.Join(wt, "work", "plans", r+"-implementation.md"), "signed-off: 2026-12-01\n", 0o644)
+		live(t, s, "t-"+r+"-executive-r0", "wL wL:p"+r[1:])
+		inv += "loop " + r + " wL " + filepath.Join(base, "t-"+r) + " - -\n"
+	}
+	write(t, filepath.Join(par, "work", "scratch", "executive.md"), inv, 0o644)
+	wait := func() string {
+		t.Helper()
+		_, out, _ := call(t, par, "wait", "--timeout", "0")
+		return out
+	}
+	if out := wait(); !strings.HasPrefix(out, "ALLWAIT r1 ") {
+		t.Fatalf("the first ALLWAIT: %q", out)
+	}
+	if out := waitHeld(t, par, nil); out != killedLine {
+		t.Fatalf("re-armed: %q", out)
+	}
+	write(t, filepath.Join(s, "status-t-r1-executive-r0"), "working", 0o644)
+	if out := wait(); out != timeoutLine {
+		t.Fatalf("r1 at work: %q", out)
+	}
+	write(t, filepath.Join(s, "status-t-r1-executive-r0"), "idle", 0o644)
+	if out := waitHeld(t, par, nil); out != killedLine {
+		t.Errorf("the same two loops settled back: ALLWAIT raised again: %q", out)
+	}
+}
+
+// D10's conductor form: the pause and the resume on main run in each loop
+// line's checkout from the caller's pane; a paused loop is no GONE.
+func TestPauseConductorLoops(t *testing.T) {
+	bo := "# Build order\n\n## Runs\n\n| run | prefix | brief | doc | status |\n|---|---|---|---|---|\n| r1 | R | Brief: r1 | — | running |\n| r2 | R | Brief: r2 | — | running |\n"
+	base, s := loopFixture(t, `{"build_order":"work/build-order.md"}`, bo, "par")
+	par := filepath.Join(base, "par")
+	write(t, filepath.Join(par, "work", "plans", "w.md"), strings.ReplaceAll(waitDoc, "- [ ]", "- [x]"), 0o644)
+	sids := map[string]string{"r0": "00000000-0000-4000-8000-000000000000", "r1": "00000000-0000-4000-8000-000000000001", "r2": "00000000-0000-4000-8000-000000000002"}
+	inv := "# executive t-executive-r2 " + sids["r0"] + " started=- progress=- cleared=0 refresh=1 handoff=- doc=work/plans/w.md\n"
+	for _, r := range []string{"r1", "r2"} {
+		wt := filepath.Join(base, "t-"+r, "par")
+		gitT(t, par, "worktree", "add", "-q", "-b", "run/"+r, wt)
+		write(t, filepath.Join(wt, "work", "scratch", "executive.md"), "# executive t-"+r+"-executive-r0 "+sids[r]+" started=- progress=- handoff=-\n", 0o644)
+		write(t, filepath.Join(wt, "work", "plans", r+"-implementation.md"), "signed-off: 2026-12-01\n", 0o644)
+		live(t, s, "t-"+r+"-executive-r0", "wL wL:p"+r[1:])
+		inv += "loop " + r + " wL " + filepath.Join(base, "t-"+r) + " - -\n"
+	}
+	write(t, filepath.Join(par, "work", "scratch", "executive.md"), inv, 0o644)
+	live(t, s, "t-executive-r2", "w1 w1:p1 "+par)
+	t.Setenv("HERDR_PANE_ID", "w1:p9")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	code, out, _ := call(t, par, "spawn", "pause", "executive")
+	for _, w := range []string{"OK end t-executive-r2 pane=w1:p1\n", "OK pause executive=t-executive-r2 units=-", "OK end t-r1-executive-r0 pane=wL:p1\n", "OK pause executive=t-r1-executive-r0 units=-", "OK end t-r2-executive-r0 pane=wL:p2\n", "OK pause executive=t-r2-executive-r0 units=-"} {
+		if code != exitOK || !strings.Contains(out, w) {
+			t.Fatalf("the conductor's pause, %q: %d %q", w, code, out)
+		}
+	}
+	for _, r := range []string{"r1", "r2"} {
+		if hd, _ := header(filepath.Join(base, "t-"+r, "par")); hd["paused"] == "" {
+			t.Errorf("loop %s not marked: %q", r, hd)
+		}
+	}
+	// The conductor's wait over the paused loops, its own mark gone: no GONE.
+	setHeader(par, "paused", "")
+	if _, out, _ := call(t, par, "wait", "--timeout", "0"); strings.Contains(out, "GONE") {
+		t.Errorf("a paused loop read as GONE: %q", out)
+	}
+	setHeader(par, "paused", now())
+	code, out, _ = call(t, par, "spawn", "resume", "executive")
+	for _, w := range []string{"OK spawn t-executive-r2 ", "OK resume executive=t-executive-r2 units=-", "OK spawn t-r1-executive-r0 ", "OK resume executive=t-r1-executive-r0 units=-", "OK spawn t-r2-executive-r0 ", "OK resume executive=t-r2-executive-r0 units=-\n"} {
+		if code != exitOK || !strings.Contains(out, w) {
+			t.Fatalf("the conductor's resume, %q: %d %q", w, code, out)
+		}
+	}
+	if a := startArgs(t, s); next(a, "--resume") != sids["r2"] {
+		t.Errorf("the last loop resumed by its sid: %q", a)
+	}
+}
+
+// V95: no ALLWAIT while taco next --run names a START the wait can start:
+// one loop waits on the developer, row r2 is startable, and the wait starts it.
+func TestStartBeforeAllwait(t *testing.T) {
+	bo := "# Build order\n\n## Runs\n\n| run | child | after | status | doc |\n|---|---|---|---|---|\n| r1 | — | — | running | — |\n| r2 | — | — | planned | — |\n\n" +
+		"## Briefs\n\n### r1\n\n**Entry:** —\n\n### r2\n\n**Entry:** —\n\n## Change log\n\n- 2026-01-01 · rows added\n"
+	base, s := loopFixture(t, `{"build_order":"work/build-order.md"}`, bo, "par")
+	par := filepath.Join(base, "par")
+	old := waitPoll
+	waitPoll = 10 * time.Millisecond
+	defer func() { waitPoll = old }()
+	write(t, filepath.Join(par, "work", "plans", "w.md"), strings.ReplaceAll(waitDoc, "- [ ]", "- [x]"), 0o644)
+	gitT(t, par, "add", "work/plans/w.md")
+	gitT(t, par, "commit", "-q", "-m", "T U.1: doc")
+	gitT(t, par, "push", "-q", "origin", "main")
+	wt := filepath.Join(base, "t-r1", "par")
+	gitT(t, par, "worktree", "add", "-q", "-b", "run/r1", wt)
+	write(t, filepath.Join(wt, "work", "scratch", "executive.md"), "# executive t-r1-executive-r0 x started=- progress=- handoff=-\n", 0o644)
+	write(t, filepath.Join(wt, "work", "plans", "r1-implementation.md"), "signed-off: 2026-12-01\n", 0o644)
+	live(t, s, "t-r1-executive-r0", "wL wL:p1")
+	write(t, filepath.Join(par, "work", "scratch", "executive.md"), "# executive t-executive-r2 x started=- progress=- cleared=0 refresh=1 handoff=- doc=work/plans/w.md\nloop r1 wL "+filepath.Join(base, "t-r1")+" - -\n", 0o644)
+	if _, out, _ := call(t, par, "next", "--run"); !strings.Contains(out, "START r2 loop") {
+		t.Fatalf("fixture: next --run: %q", out)
+	}
+	write(t, filepath.Join(s, "status-t-r2-architect"), "working", 0o644)
+	_, out, _ := call(t, par, "wait", "--timeout", "0")
+	if strings.HasPrefix(out, "ALLWAIT ") || !strings.Contains(out, "OK start-loop r2 ") {
+		t.Errorf("one loop waits on the developer and r2 is startable: the wait printed %q", out)
+	}
+}
+
+// V94: the loop's herdr workspace already gone (workspace_not_found) does
+// not stop the teardown: the parent checkout is a git worktree, removed by git.
+func TestTeardownWorkspaceGone(t *testing.T) {
+	base, s := loopFixture(t, `{"build_order":"work/v0.0.1-build-order.md"}`, "", "par5")
+	p := filepath.Join(base, "par5")
+	bo := filepath.Join(p, "work", "v0.0.1-build-order.md")
+	write(t, bo, "# Build order\n\n## Runs\n\n| run | after | status | doc |\n|---|---|---|---|\n| r5 | — | running | — |\n\n### r5\n\nBrief: r5\n", 0o644)
+	gitT(t, p, "add", "-A")
+	gitT(t, p, "commit", "-q", "-m", "T P.1")
+	gitT(t, p, "push", "-q", "origin", "main")
+	if code, out, _ := call(t, p, "start-loop", "r5", "t-executive-r0"); code != exitOK || !strings.HasPrefix(out, "OK start-loop r5 ") {
+		t.Fatalf("start: %d %q", code, out)
+	}
+	// The developer closed the loop's workspace: herdr knows neither it nor
+	// its agents; the git worktree is still there.
+	os.Remove(filepath.Join(s, "wt.wL"))
+	os.Remove(filepath.Join(s, "live", "t-r5-architect"))
+	code, out, _ := call(t, p, "teardown", "r5")
+	if code != exitOK || out != "OK teardown r5\n" || exists(filepath.Join(base, "t-r5")) {
+		t.Errorf("teardown with the workspace gone: %d %q", code, out)
+	}
+}
+
+// D5 (V56): the clean merge chain is the wait's. A READY whose verdicts are
+// clean, on main with nothing live, adds M-<run> to the doc with its
+// step-log line, commits, pushes and spawns it; MERGED with the sync pushed
+// runs the teardown and pushes the record line. Each other state is the
+// event (D3): a unit live, a merge hold, not on main, a failed step, the
+// block already there; for MERGED the sync unpushed and a refused teardown.
+func TestWaitMergeChain(t *testing.T) {
+	bo := "# Build order\n\n## Runs\n\n| run | prefix | brief | doc | status |\n|---|---|---|---|---|\n| r2 | R | Brief: r2 | — | planned |\n"
+	base, s := loopFixture(t, `{"build_order":"work/build-order.md"}`, bo, "par")
+	par, wt := filepath.Join(base, "par"), filepath.Join(base, "t-r2", "par")
+	old := waitPoll
+	waitPoll = 10 * time.Millisecond
+	defer func() { waitPoll = old }()
+	doc := filepath.Join(par, "work", "plans", "w.md")
+	ticked := strings.ReplaceAll(waitDoc, "- [ ]", "- [x]")
+	write(t, doc, ticked, 0o644)
+	gitT(t, par, "add", "work/plans/w.md")
+	gitT(t, par, "commit", "-q", "-m", "T U.1: doc")
+	gitT(t, par, "push", "-q", "origin", "main")
+	if code, out, _ := call(t, par, "start-loop", "r2", "t-executive-r0"); code != exitOK {
+		t.Fatalf("start: %d %q", code, out)
+	}
+	inv := filepath.Join(par, "work", "scratch", "executive.md")
+	hdr := "# executive t-executive-r0 x started=- progress=- handoff=- doc=work/plans/w.md\n"
+	setInv := func(extra string) { // the header, the loop line as it stands, then extra
+		l := ""
+		for _, f := range loopLines(par) {
+			l += strings.Join(f, " ") + "\n"
+		}
+		write(t, inv, hdr+l+extra, 0o644)
+	}
+	setInv("")
+	write(t, filepath.Join(s, "status-t-r2-architect"), "done", 0o644)
+	write(t, filepath.Join(wt, "f.txt"), "loop\n", 0o644)
+	gitT(t, wt, "add", "f.txt")
+	gitT(t, wt, "commit", "-q", "-m", "R L.1: f")
+	gitT(t, wt, "push", "-q", "origin", "run/r2")
+	h := gitOut(wt, "rev-parse", "HEAD")
+	gh(t, s, "o/par", `[{"number":4,"state":"OPEN","headRefOid":"`+h+`"}]`)
+	ev := "READY r2 par#4@" + h[:7] + " merge-tree par=clean"
+	act := ": start its merge unit M-r2 by loops.md §6, then taco wait"
+	again := func() { setLoopSeen(par, "r2", nil) } // each case stands alone, not on V98's once
+	wait := func(what, want string) string {
+		t.Helper()
+		code, out, _ := call(t, par, "wait", "--timeout", "0")
+		if want != "" && (code != exitOK || out != want) {
+			t.Errorf("%s: %d %q", what, code, out)
+		}
+		return out
+	}
+
+	// D3: a unit live here is the event, told once more when none is.
+	live(t, s, "t-u-9", "w1 w1:p9")
+	held := "U.9 t-u-9 w1:p9 " + coordSID + " par 2026-01-01T00:00:00Z hold:2999-01-01T00:05:00Z 0 - 0\n"
+	setInv(held)
+	wait("a unit live", ev+": a unit is live here; the wait starts M-r2 once none is, then taco wait\n")
+	// D3: a merge hold is the event.
+	write(t, filepath.Join(s, "pane-w9:p1"), "w9 "+par+" claude working", 0o644)
+	setInv(holdLines(par, "x", "w9:p1", now()))
+	wait("a merge hold", ev+": spawns are held (a usage limit or a merge hold)"+act+"\n")
+	setInv("")
+	// D3: not on main is the event.
+	again()
+	gitT(t, par, "checkout", "-q", "-b", "side")
+	wait("not on main", ev+": this checkout is not on main"+act+"\n")
+	gitT(t, par, "checkout", "-q", "main")
+	gitT(t, par, "branch", "-q", "-D", "side")
+	// D3: a failed step is its FAIL line, then the event; the block, already
+	// in the doc, is the event after it.
+	again()
+	write(t, filepath.Join(s, "start-fail"), "", 0o644)
+	if out := wait("a failed spawn", ""); !strings.HasPrefix(out, "FAIL merge-unit spawn: ") || !strings.HasSuffix(out, "\n"+ev+": the wait's start of M-r2 failed at spawn (the FAIL line above)"+act+"\n") {
+		t.Errorf("a failed spawn: %q", out)
+	}
+	os.Remove(filepath.Join(s, "start-fail"))
+	os.Remove(filepath.Join(s, "live", "t-m-r2"))
+	setInv("")
+	// The block left by a failed spawn is a row like any: the next pass
+	// spawns it, READY not told again.
+	if out := wait("the left block spawned as its row", ""); !strings.HasPrefix(out, "OK spawn t-m-r2 ") || !strings.HasSuffix(out, "\n"+timeoutLine) {
+		t.Errorf("the left block spawned as its row: %q", out)
+	}
+	os.Remove(filepath.Join(s, "live", "t-m-r2"))
+	setInv("")
+	write(t, doc, strings.Replace(gitOut(par, "show", "HEAD:work/plans/w.md"), "- [ ] `evidence:`", "- [x] `evidence:`", 1)+"\n", 0o644)
+	gitT(t, par, "commit", "-q", "-m", "T U.1: M-r2 ticked", "--", "work/plans/w.md")
+	gitT(t, par, "push", "-q", "origin", "main")
+	again()
+	wait("the block already in the doc", ev+": M-r2 is already in work/plans/w.md"+act+"\n")
+	write(t, doc, ticked, 0o644)
+	gitT(t, par, "commit", "-q", "-m", "T U.1: M-r2 out", "--", "work/plans/w.md")
+	gitT(t, par, "push", "-q", "origin", "main")
+
+	// The act: the block after the last unit block, its step-log line, one
+	// commit by name, pushed, and the unit spawned.
+	again()
+	out := wait("the act", "")
+	if !regexp.MustCompile(`^OK spawn t-m-r2 pane=\S+ sid=\S+ repo=par started=\S+ tier=common kickoff=work/scratch/kickoff-M-r2.md baseline=\S+\nOK merge-unit r2 M-r2 commit=[0-9a-f]{7,}\n` + timeoutLine + `$`).MatchString(out) {
+		t.Fatalf("the act: %q", out)
+	}
+	got := gitOut(par, "show", "origin/main:work/plans/w.md")
+	if !strings.Contains(got, "- [x] `evidence:`\n\n#### M-r2 Merge loop r2: par#4@"+h[:7]+" (review point)\nTier: common\nAdded by taco wait on "+ev+" (loops.md §6).\n") ||
+		!strings.Contains(got, "- [ ] `evidence:`\n\n#### X.1 ") || !strings.Contains(got, "· taco · M-r2 added and spawned by taco wait on READY r2: every merge-tree verdict clean (loops.md §6)") {
+		t.Errorf("the doc on origin/main: %q", got)
+	}
+	if gitOut(par, "log", "-1", "--format=%s") != "Step log: M-r2 added on READY r2 (taco wait)" || gitOut(par, "show", "--name-only", "--format=", "HEAD") != "work/plans/w.md" || unitLine(par, "M-r2") == nil {
+		t.Error("one commit by name, and M-r2's line")
+	}
+	if _, out, _ := call(t, par, "kickoff", "--check"); strings.Contains(out, "FAIL M-r2") {
+		t.Errorf("M-r2's block does not read whole: %q", out)
+	}
+
+	// MERGED beside the merge unit live: the event, then the teardown once
+	// none is.
+	gh(t, s, "o/par", `[{"number":4,"state":"MERGED","headRefOid":"`+h+`"}]`)
+	write(t, doc, strings.Replace(got, "Done: each pull request MERGED; each board green on its merged main; row r2 closed with its change-log line; the board green here.\n- [ ]", "Done: each pull request MERGED; each board green on its merged main; row r2 closed with its change-log line; the board green here.\n- [x]", 1), 0o644)
+	gitT(t, par, "commit", "-q", "-m", "T M-r2: recorded", "--", "work/plans/w.md")
+	gitT(t, par, "push", "-q", "origin", "main")
+	os.Remove(filepath.Join(s, "live", "t-m-r2"))
+	setInv(held)
+	wait("MERGED beside a live unit", "MERGED r2: a unit is live here; the wait tears it down once none is, then taco wait\n")
+	setInv("")
+	gitT(t, par, "commit", "-q", "--allow-empty", "-m", "T M-r2: sync")
+	wait("D3: the sync not pushed", "MERGED r2: main holds commits origin/main lacks (the sync is not pushed)"+teardownText("r2")+"\n")
+	gitT(t, par, "push", "-q", "origin", "main")
+	setLoopSeen(par, "r2", []string{"defer:merged:r2"})
+	write(t, filepath.Join(wt, "stray.txt"), "", 0o644)
+	if out := wait("D3: a refused teardown", ""); !strings.HasPrefix(out, "FAIL porcelain: "+wt+" is not clean") || !strings.Contains(out, "\nMERGED r2: taco teardown r2 refused (the line above)") {
+		t.Errorf("a refused teardown: %q", out)
+	}
+	os.Remove(filepath.Join(wt, "stray.txt"))
+	setLoopSeen(par, "r2", []string{"defer:merged:r2"})
+	out = wait("the teardown", "")
+	if !regexp.MustCompile(`^OK teardown r2\nOK record Ledger: loop r2 merged and removed commit=[0-9a-f]{7,}\n` + timeoutLine + `$`).MatchString(out) {
+		t.Errorf("the teardown: %q", out)
+	}
+	if exists(filepath.Join(base, "t-r2")) || len(loopLines(par)) != 0 || gitOut(par, "log", "-1", "--format=%s", "origin/main") != "Ledger: loop r2 merged and removed" {
+		t.Error("the loop removed, its line gone, the record line pushed")
 	}
 }

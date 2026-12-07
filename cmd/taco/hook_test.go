@@ -65,63 +65,15 @@ func hookFixture(t *testing.T, deny []string, pj string) string {
 	return root
 }
 
-func writeIn(path string) string {
-	b, _ := json.Marshal(map[string]any{"tool_name": "Write", "hook_event_name": "PreToolUse",
-		"tool_input": map[string]string{"file_path": path, "content": "x"}})
-	return string(b)
-}
-
-func bashIn(command string) string {
-	b, _ := json.Marshal(map[string]any{"tool_name": "Bash", "hook_event_name": "PreToolUse",
-		"tool_input": map[string]string{"command": command}})
-	return string(b)
-}
-
-// hookCall runs `taco hook <name>` on payload with exactly vars as its
-// environment, from root, and returns the exit code, the decision (allow or
-// deny) and the reason.
-func hookCall(t *testing.T, name, root, payload string, vars map[string]string) (code int, decision, reason string) {
+// hookCall runs `taco hook <name>` on payload from root and returns its exit
+// code and stdout.
+func hookCall(t *testing.T, name, root, payload string) (int, string) {
 	t.Helper()
-	all := map[string]string{"CLAUDE_PROJECT_DIR": root}
-	for k, v := range vars {
-		all[k] = v
-	}
 	var o, e bytes.Buffer
-	code = cmdHook(&env{strings.NewReader(payload), &o, &e, root, func(k string) string { return all[k] }}, []string{name})
-	if o.Len() == 0 {
-		return code, "allow", ""
-	}
-	var out struct {
-		H struct {
-			Decision string `json:"permissionDecision"`
-			Reason   string `json:"permissionDecisionReason"`
-		} `json:"hookSpecificOutput"`
-	}
-	if err := json.Unmarshal(o.Bytes(), &out); err != nil {
-		t.Fatalf("hook output is not JSON: %q", o.String())
-	}
-	return code, out.H.Decision, out.H.Reason
-}
-
-type hookCase struct {
-	name, root, payload string
-	vars                map[string]string
-	want, reason        string // allow|deny; a substring the reason must name
-}
-
-func runHookCases(t *testing.T, hook string, cases []hookCase) {
-	t.Helper()
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			code, got, reason := hookCall(t, hook, c.root, c.payload, c.vars)
-			if code != exitOK || got != c.want {
-				t.Fatalf("exit %d, %s (%q); want exit 0, %s", code, got, reason, c.want)
-			}
-			if !strings.Contains(reason, c.reason) {
-				t.Fatalf("reason %q does not name %q", reason, c.reason)
-			}
-		})
-	}
+	code := cmdHook(&env{strings.NewReader(payload), &o, &e, root, func(k string) string {
+		return map[string]string{"CLAUDE_PROJECT_DIR": root}[k]
+	}}, []string{name})
+	return code, o.String()
 }
 
 // --- the dispatcher (E1) ----------------------------------------------------
@@ -131,137 +83,30 @@ func TestHookDispatcher(t *testing.T) {
 	if code, out, _ := call(t, root, "hook", "--help"); code != exitOK || !strings.HasPrefix(out, "usage: taco hook <name>") {
 		t.Errorf("hook --help: exit %d, %q", code, out)
 	}
-	for _, args := range [][]string{{"hook"}, {"hook", "nosuch"}, {"hook", "guard-writes", "extra"}} {
+	for _, args := range [][]string{{"hook"}, {"hook", "nosuch"}, {"hook", "baseline", "extra"}} {
 		if code, out, errOut := call(t, root, args...); code != exitUsage || out != "" || errOut == "" {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q; want a usage error", args, code, out, errOut)
 		}
 	}
-	for _, p := range []string{"", "not json", "[]", "null", `"x"`, "{} {}", "{"} {
-		if code, got, reason := hookCall(t, "guard-writes", root, p, nil); code != exitOK || got != "deny" || !strings.Contains(reason, "not a JSON object") {
-			t.Errorf("payload %q: exit %d, %s %q; want a deny", p, code, got, reason)
+}
+
+// D3: the deleted guards' names stay, and allow: fed what the old guards
+// denied (a force-push of main, an Edit outside the root) or no JSON at all,
+// each prints nothing and exits 0, so a project not yet updated is never
+// blocked by its old binding.
+func TestRetiredHooks(t *testing.T) {
+	root := hookFixture(t, []string{".env"}, "")
+	push, _ := json.Marshal(map[string]any{"tool_name": "Bash", "hook_event_name": "PreToolUse",
+		"tool_input": map[string]string{"command": "git push --force origin main"}})
+	edit, _ := json.Marshal(map[string]any{"tool_name": "Edit", "hook_event_name": "PreToolUse",
+		"tool_input": map[string]string{"file_path": filepath.Join(t.TempDir(), "x.txt"), "old_string": "a", "new_string": "b"}})
+	for _, c := range []struct{ hook, payload string }{
+		{"guard-shell", string(push)}, {"guard-writes", string(edit)}, {"guard-shell", "not json"}, {"guard-writes", ""},
+	} {
+		if code, out := hookCall(t, c.hook, root, c.payload); code != exitOK || out != "" {
+			t.Errorf("taco hook %s on %q: exit %d, %q; want nothing, exit 0", c.hook, c.payload, code, out)
 		}
 	}
-}
-
-// --- guard-writes (E7–E13; §1's E86 cases by suite line) --------------------
-
-func TestGuardWrites(t *testing.T) {
-	const sec = ".env"
-	home := t.TempDir()
-	hr := hookFixture(t, []string{sec, "*.pem"}, "")
-	nodeny := hookFixture(t, nil, "")
-	ckNoCorpus := hookFixture(t, []string{sec}, "")
-	write(t, filepath.Join(ckNoCorpus, ".claude", "skills", "record-decision", "SKILL.md"), "", 0o644)
-	ckCorpus := hookFixture(t, []string{sec}, `{"prefix":"t","stages":[],"corpus":{"areas":["all"]}}`)
-	ckGen := hookFixture(t, []string{sec}, `{"prefix":"t","stages":[],"generated":{"specs/*.lock":"tools/lock.sh"}}`)
-	bad := hookFixture(t, nil, "")
-	write(t, filepath.Join(bad, ".claude", "settings.json"), "{\n", 0o644)
-	two := hookFixture(t, nil, "")
-	write(t, filepath.Join(two, ".claude", "settings.json"), "{}\n{}\n", 0o644)
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(hr, link); err != nil {
-		t.Fatal(err)
-	}
-	cfg := t.TempDir()
-	tmpdir := t.TempDir()
-	uid := os.Getuid()
-	scratch := fmt.Sprintf("/tmp/claude-%d", uid)
-
-	ws := realpathM(t.TempDir())
-	parent := filepath.Join(ws, "parent")
-	pj, _ := json.Marshal(map[string]any{"prefix": "p", "stages": []any{}, "children": map[string]string{"kid": "../kid", "abs": filepath.Join(ws, "abs")}})
-	write(t, filepath.Join(parent, ".claude", "settings.json"), `{"permissions":{"deny":["Read(.env)"]}}`, 0o644)
-	write(t, filepath.Join(parent, projectJSON), string(pj), 0o644)
-	up := filepath.Join(ws, "up")
-	write(t, filepath.Join(up, ".claude", "settings.json"), `{"permissions":{"deny":[]}}`, 0o644)
-	write(t, filepath.Join(up, projectJSON), `{"prefix":"p","stages":[],"children":{"all":".."}}`, 0o644)
-	upNL := filepath.Join(ws, "upnl")
-	pj, _ = json.Marshal(map[string]any{"prefix": "p", "stages": []any{}, "children": map[string]string{"two": "x\n" + filepath.Join(ws, "sib")}})
-	write(t, filepath.Join(upNL, ".claude", "settings.json"), `{"permissions":{"deny":[]}}`, 0o644)
-	write(t, filepath.Join(upNL, projectJSON), string(pj), 0o644)
-
-	loopPar := filepath.Join(ws, "run", "par")
-	write(t, filepath.Join(loopPar, ".claude", "settings.json"), `{"permissions":{"deny":[]}}`, 0o644)
-	write(t, filepath.Join(loopPar, projectJSON), `{"prefix":"p","stages":[],"children":{"kid":"../kid"}}`, 0o644)
-	deepPar := filepath.Join(ws, "run4", "hw", "par4")
-	write(t, filepath.Join(deepPar, ".claude", "settings.json"), `{"permissions":{"deny":[]}}`, 0o644)
-	write(t, filepath.Join(deepPar, projectJSON), `{"prefix":"p","stages":[],"children":{"deep":"../../tw/repo4"}}`, 0o644)
-
-	h := map[string]string{"HOME": home}
-	withCfg := map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": cfg}
-	withTmp := map[string]string{"HOME": home, "CLAUDE_CODE_TMPDIR": tmpdir}
-	children := `"children"`
-	runHookCases(t, "guard-writes", []hookCase{
-		// forbidden
-		{"485 a Write with no target is refused", hr, `{"tool_name":"Write","tool_input":{"content":"x"}}`, h, "deny", "Name the file"},
-		{"486 a non-JSON write payload is refused", hr, "not json", h, "deny", "not a JSON object"},
-		{"487 the secret is refused", hr, writeIn(sec), h, "deny", ".example"},
-		{"488 the secret by absolute path is refused", hr, writeIn(filepath.Join(hr, sec)), h, "deny", ".example"},
-		{"489 a <secret>.<env> file is refused", hr, writeIn(sec + ".staging"), h, "deny", ".example"},
-		{"490 the secret in another case is refused", hr, writeIn(strings.ToUpper(sec)), h, "deny", ".example"},
-		{"a pattern secret is refused", hr, writeIn("certs/a.pem"), h, "deny", ".example"},
-		{"491 a write outside the root is refused, naming work/scratch/", hr, writeIn("/tmp/x.md"), h, "deny", "work/scratch/"},
-		{"492 a .. escape from the root is refused", hr, writeIn(hr + "/../x.md"), h, "deny", "work/scratch/"},
-		{"493 an installed package is refused", hr, writeIn("node_modules/a/index.js"), h, "deny", "never patched"},
-		{"494 a nested installed package is refused", hr, writeIn("apps/x/node_modules/a.js"), h, "deny", "never patched"},
-		{"495 the install manifest is refused, routed to taco init", hr, writeIn(".claude/harness-manifest.json"), h, "deny", "Rerun taco init"},
-		{"500 F11: the module's files alone, with no corpus key, leave the spec lock writable", ckNoCorpus, writeIn(filepath.Join(ckNoCorpus, "docs/spec-lock.json")), h, "allow", ""},
-		{"502 F11: a declared corpus routes the spec lock to taco corpus", ckCorpus, writeIn(filepath.Join(ckCorpus, "docs/spec-lock.json")), h, "deny", "Run taco corpus"},
-		{"866 a *-toc.md is no longer generated: writable under a declared corpus", ckCorpus, writeIn("docs/v001-toc.md"), h, "allow", ""},
-		{"867 the spec lock by absolute path is routed to taco corpus", ckCorpus, writeIn(filepath.Join(ckCorpus, "docs/spec-lock.json")), h, "deny", "taco corpus"},
-		{"868 the authored docs/toc.md is writable", ckCorpus, writeIn(filepath.Join(ckCorpus, "docs/toc.md")), h, "allow", ""},
-		{"505 a project's generated file is refused, naming what writes it", ckGen, writeIn(filepath.Join(ckGen, "specs/a/b.lock")), h, "deny", "Run tools/lock.sh"},
-		{"506 and a file its pattern does not match is writable", ckGen, writeIn(filepath.Join(ckGen, "specs/b.md")), h, "allow", ""},
-		{"507 with CLAUDE_CONFIG_DIR set, ~/.claude/plans is outside", hr, writeIn(filepath.Join(home, ".claude/plans/p.md")), withCfg, "deny", "work/scratch/"},
-		{"508 a settings.json that is not JSON leaves only itself writable", bad, writeIn(filepath.Join(bad, "README.md")), h, "deny", "Repair .claude/settings.json"},
-		{"509 and the repair itself is writable", bad, writeIn(filepath.Join(bad, ".claude/settings.json")), h, "allow", ""},
-		{"510 a settings.json of two JSON values leaves only itself writable", two, writeIn(filepath.Join(two, "README.md")), h, "deny", "Repair .claude/settings.json"},
-		// sanctioned
-		{"512 an ordinary file is writable", hr, writeIn("README.md"), h, "allow", ""},
-		{"513 a file by absolute path is writable", hr, writeIn(filepath.Join(hr, "CLAUDE.md")), h, "allow", ""},
-		{"514 the plan file under <root>/plans/ is writable", hr, writeIn(filepath.Join(hr, "plans/p.md")), h, "allow", ""},
-		{"D8 a plan under $CLAUDE_CONFIG_DIR/plans is refused (plansDirectory is in the root)", hr, writeIn(filepath.Join(cfg, "plans/p.md")), withCfg, "deny", "work/scratch/"},
-		{"D8 without CLAUDE_CONFIG_DIR, ~/.claude/plans is refused", hr, writeIn(filepath.Join(home, ".claude/plans/p.md")), h, "deny", "work/scratch/"},
-		{"D8 the plansDirectory work/scratch/plans is writable", hr, writeIn("work/scratch/plans/p.md"), h, "allow", ""},
-		{"517 session scratch is writable", hr, writeIn("work/scratch/k.md"), h, "allow", ""},
-		{"518 its .example sibling is writable", hr, writeIn(sec + ".example"), h, "allow", ""},
-		{"519 with no Read deny, .env is writable", nodeny, writeIn(".env"), h, "allow", ""},
-		{"521 a root reached through a symlink still owns its files", link, writeIn(filepath.Join(hr, "README.md")), h, "allow", ""},
-		// E9: the session scratchpad, each way
-		{"E9 the session scratchpad /tmp/claude-<uid>/ is writable", hr, writeIn(scratch + "/proj/sess/scratchpad/x.md"), h, "allow", ""},
-		{"E9 another uid's scratchpad is refused", hr, writeIn(fmt.Sprintf("/tmp/claude-%d/x.md", uid+1)), h, "deny", "work/scratch/"},
-		{"E9 a sibling sharing the scratchpad's name prefix is refused", hr, writeIn(scratch + "x/x.md"), h, "deny", "work/scratch/"},
-		{"E9 with CLAUDE_CODE_TMPDIR set, its claude-<uid>/ is writable", hr, writeIn(fmt.Sprintf("%s/claude-%d/x.md", tmpdir, uid)), withTmp, "allow", ""},
-		{"E9 with CLAUDE_CODE_TMPDIR set, /tmp/claude-<uid>/ is outside", hr, writeIn(scratch + "/x.md"), withTmp, "deny", "work/scratch/"},
-		{"E9 a .. escape out of the scratchpad is refused", hr, writeIn(scratch + "/../x.md"), h, "deny", "work/scratch/"},
-		// the children a repo coordinates
-		{"530 a write inside a listed child passes", parent, writeIn(filepath.Join(ws, "kid/work/scratch/kickoff-x.md")), h, "allow", ""},
-		{"531 a write inside a child listed by absolute path passes", parent, writeIn(filepath.Join(ws, "abs/x.md")), h, "allow", ""},
-		{"532 a write to an unlisted sibling is refused, naming children", parent, writeIn(filepath.Join(ws, "sib/x.md")), h, "deny", children},
-		{"533 a sibling sharing a child's name prefix is refused", parent, writeIn(filepath.Join(ws, "kidnap/x.md")), h, "deny", children},
-		{"534 a .. escape out of a listed child is refused", parent, writeIn(ws + "/kid/../sib/x.md"), h, "deny", children},
-		{"535 a child entry at or above the root opens nothing", up, writeIn(filepath.Join(ws, "sib/x.md")), h, "deny", children},
-		{"538 a child entry holding a newline does not read as two", upNL, writeIn(filepath.Join(ws, "sib/x.md")), h, "deny", children},
-		{"a secret in a listed child is refused", parent, writeIn(filepath.Join(ws, "kid/.env")), h, "deny", ".example"},
-		// E96: a loop checkout's child entry names the loop's own worktree
-		{"1679 A2: a session rooted in the loop's checkout writes the loop's child worktree", loopPar, writeIn(filepath.Join(ws, "run/kid/src/x.txt")), h, "allow", ""},
-		{"1680 A2: and may not write the conductor's child checkout", loopPar, writeIn(filepath.Join(ws, "kid/src/x.txt")), h, "deny", children},
-		{"1854 H.1: the ../../ entry, read in the loop's checkout, names the loop's own worktree", deepPar, writeIn(filepath.Join(ws, "run4/tw/repo4/src/x.txt")), h, "allow", ""},
-		{"1855 H.1: and never the conductor's checkout of that child", deepPar, writeIn(filepath.Join(ws, "tw/repo4/src/x.txt")), h, "deny", children},
-	})
-}
-
-// The baseline's two Edit samples (tacodef-baseline.md §2), on a root that
-// declares the corpus as this repo's parent does, with today's answers.
-func TestGuardWritesBaselineSamples(t *testing.T) {
-	root := hookFixture(t, []string{".env"}, `{"prefix":"t","stages":[],"corpus":{"areas":["all"]}}`)
-	edit := func(p string) string {
-		return `{"session_id":"a1-bench","permission_mode":"auto","hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"` + p + `","old_string":"a","new_string":"b"}}`
-	}
-	runHookCases(t, "guard-writes", []hookCase{
-		{"Edit work/research/tacodef-baseline.md", root, edit("work/research/tacodef-baseline.md"), nil, "allow", ""},
-		{"Edit docs/spec-lock.json", root, edit("docs/spec-lock.json"), nil, "deny", "Run taco corpus"},
-	})
 }
 
 // --- the settings binding (E87) ---------------------------------------------
@@ -297,8 +142,6 @@ func tacoStub(t *testing.T) string {
 }
 
 func TestBinding(t *testing.T) {
-	const writes = "taco hook guard-writes || exit 2"
-	const shell = "taco hook guard-shell || exit 2"
 	spaced := filepath.Join(t.TempDir(), "pro ject")
 	write(t, filepath.Join(spaced, ".claude", "settings.json"), `{"permissions":{"deny":[]}}`, 0o644)
 	write(t, filepath.Join(spaced, projectJSON), `{"prefix":"t","stages":[]}`, 0o644)
@@ -314,26 +157,28 @@ func TestBinding(t *testing.T) {
 	write(t, filepath.Join(crashed, "taco"), "#!/bin/sh\necho boom >&2\nexit 1\n", 0o755)
 	missing := t.TempDir()
 
-	if code, out := bound(t, shell, spaced, stub, bashIn("git status -sb")); code != 0 || out != "" {
-		t.Errorf("559 the Bash binding launches from a spaced path, exit 0: exit %d, %q", code, out)
+	// permit's binding, as the payload has it: exit 2 on PermissionRequest
+	// denies, so a taco that panics (exit 2), fails or is missing exits 0
+	// and prints nothing, and the dialog stays.
+	var s struct {
+		Hooks map[string][]struct{ Hooks []struct{ Command string } }
 	}
-	if code, out := bound(t, shell, spaced, stub, bashIn("git status && git log")); code != 0 || !strings.Contains(out, "send the parts as separate calls in one message") {
-		t.Errorf("560 and its routed denial survives the trip: exit %d, %q", code, out)
+	b, _ := os.ReadFile("../../payload/.claude/settings.json")
+	json.Unmarshal(b, &s)
+	permitBinding := ""
+	for _, m := range s.Hooks["PermissionRequest"] {
+		for _, h := range m.Hooks {
+			if strings.HasPrefix(h.Command, "taco hook permit") {
+				permitBinding = h.Command
+			}
+		}
 	}
-	if code, out := bound(t, writes, spaced, stub, writeIn("node_modules/a/index.js")); code != 0 || !strings.Contains(out, "never patched") {
-		t.Errorf("562 the Edit|Write binding carries its routed denial: exit %d, %q", code, out)
-	}
-	if code, out := bound(t, writes, spaced, stub, writeIn("README.md")); code != 0 || out != "" {
-		t.Errorf("564 a legal write through that binding passes silently: exit %d, %q", code, out)
-	}
-	if code, out := bound(t, writes, spaced, missing, writeIn("README.md")); code != 2 {
-		t.Errorf("567 a missing taco blocks (exit 2), never 127: exit %d, %q", code, out)
-	}
-	if code, out := bound(t, shell, spaced, crashed, bashIn("ls")); code != 2 {
-		t.Errorf("570 a crashed taco blocks (exit 2), never a non-blocking exit 1: exit %d, %q", code, out)
-	}
-	if code, out := bound(t, writes, spaced, crashed, writeIn("README.md")); code != 2 {
-		t.Errorf("a crashed taco blocks the Edit|Write binding too: exit %d, %q", code, out)
+	panicked := t.TempDir()
+	write(t, filepath.Join(panicked, "taco"), "#!/bin/sh\necho 'panic: boom' >&2\nexit 2\n", 0o755)
+	for name, bin := range map[string]string{"panics": panicked, "crashes": crashed, "is missing": missing} {
+		if code, out := bound(t, permitBinding, spaced, bin, permitIn("Write", map[string]any{"file_path": "a.txt"})); code != 0 || strings.Contains(out, "{") {
+			t.Errorf("the permit binding %q, when taco %s: exit %d, %q; want exit 0 and no decision", permitBinding, name, code, out)
+		}
 	}
 }
 
@@ -756,6 +601,9 @@ func TestLogEventRecords(t *testing.T) {
 		if code, out := logHook(t, "log", root, line, map[string]string{"XDG_STATE_HOME": state}); code != exitOK || out != "" {
 			t.Fatalf("%s: log prints nothing, exit 0: exit %d, %q", ev, code, out)
 		}
+		if ev == "PostToolBatch" && p["agent_id"] == nil {
+			continue // unlogged: TestLogSkipsMainPostToolBatch
+		}
 		recs := logRecords(t, state, root, sid)
 		r := recs[len(recs)-1]
 		raw, _ := json.Marshal(r)
@@ -804,6 +652,19 @@ func TestLogEventRecords(t *testing.T) {
 	}
 }
 
+// A Stop's record keeps each background task's id and status, not its
+// command or description, beside the list's size.
+func TestLogStopTasks(t *testing.T) {
+	root, state := hookFixture(t, nil, ""), t.TempDir()
+	p := `{"session_id":"s1","hook_event_name":"Stop","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"Sleep","command":"sleep 40"},{"id":"m1","type":"monitor","status":"completed","description":"Watch","command":"tail"}]}`
+	logHook(t, "log", root, p, map[string]string{"XDG_STATE_HOME": state})
+	recs := logRecords(t, state, root, "s1")
+	raw, _ := json.Marshal(recs[len(recs)-1]["f"])
+	if string(raw) != `{"tasks":[{"id":"b1","status":"running"},{"id":"m1","status":"completed"}]}` {
+		t.Errorf("a Stop keeps its tasks' id and status: %s", raw)
+	}
+}
+
 // log prints nothing on any input, exit 0; so does baseline.
 func TestLogBadPayload(t *testing.T) {
 	root := hookFixture(t, nil, "")
@@ -823,9 +684,7 @@ func TestLogUnwritable(t *testing.T) {
 	blocked := filepath.Join(t.TempDir(), "file")
 	write(t, blocked, "", 0o644)
 	cases := []struct{ hook, payload, decision string }{
-		{"guard-shell", bashIn("git status -sb"), "allow"},
-		{"guard-shell", bashIn("git status && git log"), "deny"},
-		{"guard-writes", writeIn("node_modules/a/index.js"), "deny"},
+		{"guard-shell", "not json", "pass"},
 		{"stop-gate", stopIn("s1", "stop_hook_active", true), "pass"},
 		{"stop-gate", "not json", "block"},
 		{"baseline", stopIn("s1"), "pass"},
@@ -855,8 +714,8 @@ func TestLogUnwritable(t *testing.T) {
 			t.Errorf("a hook record holds kind hook, ms and exit: %v", r)
 		}
 		seen[hook+" "+fmt.Sprint(r["decision"])] = true
-		if r["decision"] == "deny" && (r["text"] == nil || len([]rune(r["text"].(string))) > 200) {
-			t.Errorf("a deny keeps its reason's first 200 chars: %v", r)
+		if r["decision"] == "block" && (r["text"] == nil || len([]rune(r["text"].(string))) > 200) {
+			t.Errorf("a block keeps its reason's first 200 chars: %v", r)
 		}
 	}
 	for _, c := range cases {
@@ -910,7 +769,8 @@ func tokenRecs(recs []map[string]any) []map[string]any {
 
 // The token reader (§6): repeated message ids count once; a second read
 // resumes from the first's offset, skipping a message split across the
-// boundary; nothing new writes nothing; a subagent's file is its own.
+// boundary; nothing new writes nothing; a subagent's file is its own. D7:
+// ctx is the last message's input, cache-creation and cache-read tokens.
 func TestLogTokens(t *testing.T) {
 	root, state := hookFixture(t, nil, ""), t.TempDir()
 	tr := filepath.Join(t.TempDir(), "main.jsonl")
@@ -928,7 +788,7 @@ func TestLogTokens(t *testing.T) {
 	got := tokenRecs(logRecords(t, state, root, "s1"))
 	first, _ := os.Stat(tr)
 	if len(got) != 1 || got[0]["in"] != 3.0 || got[0]["cache_create"] != 30.0 || got[0]["cache_read"] != 300.0 || got[0]["out"] != 12.0 ||
-		got[0]["thinking"] != 2.0 || got[0]["msgs"] != 2.0 || got[0]["from"] != 0.0 || got[0]["to"] != float64(first.Size()) || got[0]["last_id"] != "b" || got[0]["file"] != "main" {
+		got[0]["thinking"] != 2.0 || got[0]["msgs"] != 2.0 || got[0]["from"] != 0.0 || got[0]["to"] != float64(first.Size()) || got[0]["last_id"] != "b" || got[0]["file"] != "main" || got[0]["ctx"] != 222.0 {
 		t.Fatalf("the first read sums a and b once each: %v", got)
 	}
 	f, _ := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0)
@@ -936,7 +796,7 @@ func TestLogTokens(t *testing.T) {
 	f.Close()
 	ev("SessionEnd", "reason", "other")
 	got = tokenRecs(logRecords(t, state, root, "s1"))
-	if len(got) != 2 || got[1]["from"] != got[0]["to"] || got[1]["in"] != 4.0 || got[1]["out"] != 9.0 || got[1]["msgs"] != 1.0 || got[1]["last_id"] != "c" {
+	if len(got) != 2 || got[1]["from"] != got[0]["to"] || got[1]["in"] != 4.0 || got[1]["out"] != 9.0 || got[1]["msgs"] != 1.0 || got[1]["last_id"] != "c" || got[1]["ctx"] != 444.0 {
 		t.Fatalf("the second read resumes from the offset, counts c alone, and leaves the partial line: %v", got)
 	}
 	ev("Stop")
@@ -1100,7 +960,7 @@ func TestStopGateOneReader(t *testing.T) {
 		}
 	}
 	tells("verdict: GREEN\nchecks: OK verify", "FAIL yaml: a GREEN cites no evidence id")
-	tells("verdict: GREEN\n"+ids+"\nblocked-on: the ledger", "FAIL yaml: top-level key blocked-on: is not one of verdict, checks, resolved, blocked_on, deferred, unassessed, next")
+	tells("verdict: GREEN\n"+ids+"\nblocked-on: the ledger", "FAIL yaml: top-level key blocked-on: is not one of verdict, checks, resolved, findings, blocked_on, deferred, unassessed, next")
 	// F82: the unit's own all-digit commit is an id; another number is none.
 	head := digitSha(t, d)
 	tells("verdict: GREEN\nchecks: 1234567 rows on 20261130", "FAIL yaml: a GREEN cites no evidence id")
@@ -1120,14 +980,15 @@ func TestStopGateOneReader(t *testing.T) {
 	tells(greenYAML, "FAIL porcelain: not yours: end with the YAML and blocked_on: naming it: other.go")
 }
 
-// F87: a child-only unit (its session in the child, TACO_ROOT naming the
-// coordinating root) is checked as a parent unit is: its wrong subject is
-// refused, its GREEN Stop beside an unpushed commit blocked.
+// A child-only unit (its Session: the child, so its session and its
+// line's repo are the child's; TACO_ROOT naming the coordinating root) is
+// checked as a parent unit is: its wrong subject is refused, its GREEN Stop
+// beside an unpushed commit blocked.
 func TestChildUnitChecked(t *testing.T) {
 	d := coordFix(t, "")
 	kid := withOrigin(t, spawnFixture(t, filepath.Dir(d), "kid", ""))
 	setJSON(t, d, projectJSON, "children", `{"kid": "../kid"}`)
-	write(t, filepath.Join(d, "work", "plans", "coord.md"), strings.Replace(coordDoc, "#### U.2", "#### C.1 Child\nTier: quick · Entry: signed off.\nWrites: ../kid (c.txt)\nDone: y\n- [ ] `evidence:`\n\n#### U.2", 1), 0o644)
+	write(t, filepath.Join(d, "work", "plans", "coord.md"), strings.Replace(coordDoc, "#### U.2", "#### C.1 Child\nTier: quick · Entry: signed off.\nSession: /implement in ../kid (main).\nWrites: c.txt\nDone: y\n- [ ] `evidence:`\n\n#### U.2", 1), 0o644)
 	sidC := "41111111-2222-4333-8444-555555555555"
 	inv := filepath.Join(d, "work", "scratch", "executive.md")
 	b, _ := os.ReadFile(inv)
@@ -1149,40 +1010,166 @@ func TestChildUnitChecked(t *testing.T) {
 	}
 }
 
-// F61: plain git commit beside another pane's live unit gets taco commit's
-// refusal; the unit's own pane, and a checkout with no unit live, commit.
-func TestGuardShellCommitBesideLive(t *testing.T) {
-	isolate(t)
-	s := stubHerdr(t)
-	root := hookFixture(t, nil, "")
-	gitRepo(t, root, "main")
-	inv := filepath.Join(root, "work", "scratch", "executive.md")
-	write(t, inv, "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=- doc=work/plans/t.md base=-\nU.1 t-u-1 w1:p3 "+coordSID+" "+filepath.Base(root)+" 2026-11-24T00:00:00Z work 0 - 0\n", 0o644)
-	live(t, s, "t-u-1", "w1 w1:p3")
-	c := bashCwd("git commit -m 'T X: y'", root)
-	runHookCases(t, "guard-shell", []hookCase{
-		{"another pane's commit is refused", root, c, map[string]string{"HERDR_PANE_ID": "w1:p9"}, "deny", "unit U.1 is live in " + filepath.Base(root) + ": its exit wants its commit last; taco exit U.1 --end first"},
-		{"git -C into it is refused too", root, bashCwd("git -C "+root+" commit -m x", t.TempDir()), map[string]string{"HERDR_PANE_ID": "w1:p9"}, "deny", "taco exit U.1 --end first"},
-		{"F80: env -C into it is refused too", root, bashCwd("env -C "+root+" git commit -m x", t.TempDir()), map[string]string{"HERDR_PANE_ID": "w1:p9"}, "deny", "taco exit U.1 --end first"},
-		{"the unit's own pane commits", root, c, map[string]string{"HERDR_PANE_ID": "w1:p3"}, "allow", ""},
-	})
-	write(t, inv, "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=- doc=work/plans/t.md base=-\n", 0o644)
-	runHookCases(t, "guard-shell", []hookCase{
-		{"with no unit live, it commits", root, c, map[string]string{"HERDR_PANE_ID": "w1:p9"}, "allow", ""},
-	})
+// --- permit: a unit's permission dialog decided at its hook ------------------
+
+// permitFix is a coordinating root with a child kid, a doc whose U.1 block
+// writes a.txt and kid's k.go, a CLAUDE.md naming a deploy command, and an
+// inventory whose U.1 line holds permitSID.
+const permitSID = "51111111-2222-4333-8444-555555555555"
+
+func permitFix(t *testing.T) (root, kid string) {
+	t.Helper()
+	ws := t.TempDir()
+	root, kid = filepath.Join(ws, "proj"), filepath.Join(ws, "kid")
+	write(t, filepath.Join(root, ".claude", "settings.json"), `{"permissions": {"deny": ["Read(./.env)"]}}`, 0o644)
+	write(t, filepath.Join(root, projectJSON), `{"prefix": "t", "stages": [], "children": {"kid": "../kid"}}`, 0o644)
+	write(t, filepath.Join(root, "CLAUDE.md"), "# p\n\nDeploy: `make deploy`, once the board is green.\n", 0o644)
+	write(t, filepath.Join(root, "work", "plans", "d.md"), "# d\n\n#### U.1 One\nTier: quick\nWrites: a.txt, ../kid (k.go); this doc §8.\nDone: x\n\n#### U.2 Two\nWrites: b.txt\n", 0o644)
+	write(t, filepath.Join(kid, "k.go"), "package k\n", 0o644)
+	write(t, filepath.Join(root, "work", "scratch", "executive.md"), "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=- doc=work/plans/d.md base=-\nU.1 t-u-1 w1:p3 "+permitSID+" proj 2026-11-24T00:00:00Z work 0 - 0\n", 0o644)
+	return realpathM(root), realpathM(kid)
 }
 
-// F7: the force-push deny names the branch the push runs on, as E17 does.
-func TestGuardShellForcePushBranch(t *testing.T) {
-	r := shellFixtures(t)
-	ws := t.TempDir()
-	run, mn := filepath.Join(ws, "run"), filepath.Join(ws, "mn")
-	write(t, filepath.Join(run, "CLAUDE.md"), "x\n", 0o644)
-	gitRepo(t, run, "run/x")
-	write(t, filepath.Join(mn, "CLAUDE.md"), "x\n", 0o644)
-	gitRepo(t, mn, "main")
-	runHookCases(t, "guard-shell", []hookCase{
-		{"from run/x it names run/x", r.hr, bashCwd(`git push origin "run/x\"" --force`, run), nil, "deny", "push run/x normally (git push -q origin run/x); never rewrite a pushed branch."},
-		{"from main it names main", r.hr, bashCwd("git push --force origin main", mn), nil, "deny", "push main normally (git push -q origin main); never rewrite a pushed branch."},
-	})
+// permitIn is a PermissionRequest as P.1 logged it; kv adds or overrides keys.
+func permitIn(tool string, input map[string]any, kv ...any) string {
+	m := map[string]any{"hook_event_name": "PermissionRequest", "session_id": permitSID, "permission_mode": "default",
+		"cwd": "/x", "transcript_path": "/x.jsonl", "prompt_id": "p", "tool_name": tool, "tool_input": input}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i].(string)] = kv[i+1]
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// permitCall runs `taco hook permit` and returns "allow" for the client's
+// allow shape, "none" for no output, and the output itself for anything else.
+func permitCall(t *testing.T, root, payload string, vars map[string]string) string {
+	t.Helper()
+	code, out := logHook(t, "permit", root, payload, vars)
+	if code != exitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if out == "" {
+		return "none"
+	}
+	var o struct {
+		H struct {
+			Event    string `json:"hookEventName"`
+			Decision struct {
+				Behavior string `json:"behavior"`
+			} `json:"decision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if json.Unmarshal([]byte(out), &o) == nil && o.H.Event == "PermissionRequest" && o.H.Decision.Behavior == "allow" {
+		return "allow"
+	}
+	return out
+}
+
+// D3: allow only for the block's Writes:, a read-only tool inside the unit's
+// repos, and the Deploy line's command; every other case, error and session
+// that is not a unit gives no decision, so the dialog stays.
+func TestPermit(t *testing.T) {
+	root, kid := permitFix(t)
+	w := func(p string) map[string]any { return map[string]any{"file_path": p, "content": "x"} }
+	cases := []struct {
+		name, payload, want string
+	}{
+		{"an in-scope Write", permitIn("Write", w(filepath.Join(root, "a.txt"))), "allow"},
+		{"an in-scope relative Write", permitIn("Write", w("a.txt"), "cwd", root), "allow"},
+		{"an in-scope Edit in the child", permitIn("Edit", map[string]any{"file_path": filepath.Join(kid, "k.go"), "old_string": "k", "new_string": "j"}), "allow"},
+		{"the doc itself", permitIn("Edit", map[string]any{"file_path": filepath.Join(root, "work", "plans", "d.md")}), "allow"},
+		{"a subagent's in-scope Write", permitIn("Write", w(filepath.Join(root, "a.txt")), "agent_id", "a4256e4f18a114336", "agent_type", "general-purpose", "permission_mode", "auto"), "allow"},
+		{"a Read in the root", permitIn("Read", map[string]any{"file_path": filepath.Join(root, "CLAUDE.md")}), "allow"},
+		{"a Grep in the child", permitIn("Grep", map[string]any{"pattern": "k", "path": kid}), "allow"},
+		{"a Glob in the root", permitIn("Glob", map[string]any{"pattern": "**/*.md"}, "cwd", root), "allow"},
+		{"a Glob from outside the repos", permitIn("Glob", map[string]any{"pattern": "**/*.md"}), "none"},
+		{"the Deploy line's command", permitIn("Bash", map[string]any{"command": "make deploy"}), "allow"},
+
+		{"an outside path", permitIn("Write", w(filepath.Join(root, "b.txt"))), "none"},
+		{"an outside path in the child", permitIn("Write", w(filepath.Join(kid, "other.go"))), "none"},
+		{"a path outside every repo", permitIn("Write", w("/etc/passwd")), "none"},
+		{"a Write with no path", permitIn("Write", map[string]any{"content": "x"}), "none"},
+		{"a Read outside the repos", permitIn("Read", map[string]any{"file_path": "/etc/passwd"}), "none"},
+		{"a Read of a secret", permitIn("Read", map[string]any{"file_path": filepath.Join(root, ".env")}), "none"},
+		{"a Glob escaping by its pattern", permitIn("Glob", map[string]any{"pattern": "/etc/*"}), "none"},
+		{"a Grep escaping by its glob", permitIn("Grep", map[string]any{"pattern": "x", "glob": "../../**"}), "none"},
+		{"another Bash", permitIn("Bash", map[string]any{"command": "make deploy && rm -rf /"}), "none"},
+		{"ExitPlanMode", permitIn("ExitPlanMode", map[string]any{"plan": "p"}, "permission_mode", "plan"), "none"},
+		{"an unknown tool", permitIn("WebFetch", map[string]any{"url": "https://x"}), "none"},
+		{"a non-unit session", permitIn("Write", w(filepath.Join(root, "a.txt")), "session_id", "61111111-2222-4333-8444-555555555555"), "none"},
+		{"a session id that is not a name", permitIn("Write", w(filepath.Join(root, "a.txt")), "session_id", "../x"), "none"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := permitCall(t, root, c.payload, nil); got != c.want {
+				t.Errorf("%s, want %s", got, c.want)
+			}
+		})
+	}
+	for _, p := range []string{"", "not json", "[]", "null", "{"} {
+		if got := permitCall(t, root, p, nil); got != "none" {
+			t.Errorf("malformed payload %q: %s, want none", p, got)
+		}
+	}
+}
+
+// Each error leaves the dialog: a missing inventory, an unread block, a doc
+// that cannot be read, a header with no doc, a review session.
+func TestPermitErrors(t *testing.T) {
+	inv := func(root string) string { return filepath.Join(root, "work", "scratch", "executive.md") }
+	edit := func(t *testing.T, root, old, new string) {
+		b, _ := os.ReadFile(inv(root))
+		write(t, inv(root), strings.Replace(string(b), old, new, 1), 0o644)
+	}
+	cases := []struct {
+		name string
+		bad  func(t *testing.T, root string)
+	}{
+		{"a missing inventory", func(t *testing.T, root string) { os.Remove(inv(root)) }},
+		{"an unread block", func(t *testing.T, root string) { edit(t, root, "\nU.1 ", "\nU.9 ") }},
+		{"a doc that cannot be read", func(t *testing.T, root string) {
+			os.Remove(filepath.Join(root, "work", "plans", "d.md"))
+			os.MkdirAll(filepath.Join(root, "work", "plans", "d.md"), 0o755)
+		}},
+		{"a header with no doc", func(t *testing.T, root string) { edit(t, root, " doc=work/plans/d.md", "") }},
+		{"a review session", func(t *testing.T, root string) { edit(t, root, "\nU.1 t-u-1 ", "\n"+reviewID+" t-architect-r1 ") }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, _ := permitFix(t)
+			in := permitIn("Write", map[string]any{"file_path": filepath.Join(root, "a.txt")})
+			if got := permitCall(t, root, in, nil); got != "allow" {
+				t.Fatalf("before the fault: %s, want allow", got)
+			}
+			c.bad(t, root)
+			if got := permitCall(t, root, in, nil); got != "none" {
+				t.Errorf("%s, want none", got)
+			}
+		})
+	}
+}
+
+// The decision is logged, so the wait tells a decided request from an open
+// one; a child-only unit is found through TACO_ROOT.
+func TestPermitLogged(t *testing.T) {
+	root, kid := permitFix(t)
+	state := t.TempDir()
+	vars := map[string]string{"XDG_STATE_HOME": state}
+	permitCall(t, root, permitIn("Write", map[string]any{"file_path": "a.txt"}, "cwd", root), vars)
+	permitCall(t, root, permitIn("Write", map[string]any{"file_path": "b.txt"}, "cwd", root), vars)
+	var got []string
+	for _, r := range logRecords(t, state, root, permitSID) {
+		if r["hook"] == "permit" {
+			got = append(got, fmt.Sprint(r["decision"], " ", r["event"], " ", r["tool"], " ", r["text"]))
+		}
+	}
+	want := []string{"allow PermissionRequest Write a.txt is in U.1's Writes:", "pass PermissionRequest Write b.txt is not in U.1's Writes:"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("records:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	vars = map[string]string{"TACO_ROOT": root, "XDG_STATE_HOME": state}
+	if got := permitCall(t, kid, permitIn("Edit", map[string]any{"file_path": filepath.Join(kid, "k.go")}), vars); got != "allow" {
+		t.Errorf("a child-only unit's in-scope Edit: %s, want allow", got)
+	}
 }

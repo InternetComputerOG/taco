@@ -348,7 +348,7 @@ func (u UsageError) Error() string { return u.Msg }
 
 // Lock regenerates docs/spec-lock.json from the body files docs/toc.md
 // lists (hash-specs.sh less the per-document rev, the head and toc writes
-// and the generated date: I116, I117).
+// and the generated date).
 func Lock(root string, o LockOptions) (LockResult, error) {
 	var r LockResult
 	files := CorpusFiles(root, false)

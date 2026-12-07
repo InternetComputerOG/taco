@@ -44,7 +44,9 @@ executive can run has every element below, under whatever headings fit.
    cross-references — listed as a unit.
 5. **Assumption and open registers.** `A<n>: … because: … verified by:
    <phase>`, `OPEN: … owner: <who>` and the findings line
-   `F<n> · <what> · route <1–4> · <outcome>` (`../../executive/references/ends.md` §2). Append-only; resolved by filling in,
+   `F<n> · <what> · route <1–4> · <outcome>` (`../../executive/references/ends.md` §2), the
+   outcome `open: <unit>` (or `queued for <unit>`) while open, any other words once
+   closed. Append-only; resolved by filling in,
    never by deleting.
 6. **Decisions with reasoning.** Id, decision, options rejected, `because:`.
    One for every new module, abstraction, resource or config surface.
@@ -60,10 +62,25 @@ executive can run has every element below, under whatever headings fit.
    dependencies (units of one repo run serially unless every rule of
    `../../executive/references/groups.md` §1 holds, and then the
    map carries its `Parallel:` line);
-   an `Entry:` gates only by this doc's row ids (`Entry: <id> ticked.`, or
-   `Entry: none.`), so a condition no row holds is a developer row before
-   the unit, named there, never words or an `OPEN:` (`taco kickoff --check`
-   FAILs those, and `taco wait` holds the unit);
+   an `Entry:` (or `Depends on:`) runs to its first sentence end, ` · ` or
+   `**Name:**`, the words after it a note, and joins with `;`, `,` or `and`
+   conditions of four kinds and `none`: a row (`<id> ticked`, or `<id>`),
+   `ask <id> answered` (held until `work/scratch/asks/<id>.md` has an
+   `answer ` line), `run <run> merged` (held until the build order's row
+   reads `closed` at `origin/main`) and `findings resolved` (held while a
+   route-1 or route-2 finding's outcome is missing or starts with `open` or
+   `queued`, and whose outcome's first row id is no ticked row); anything else, an `or`
+   among it or an `OPEN:`, FAILs `taco kickoff --check` and holds the unit
+   (`HOLD`), on every tier. Rows other than units take a mark in their
+   heading: `(developer row…)` or `(…the developer's row…)` for what only the
+   developer can do (`HUMAN`, the loop's stop); `(hold: <who>)` for an event
+   another acts on, never the developer (`AWAIT`: it holds only the rows
+   whose `Entry:` names it, and the executive ticks it by `taco record` when
+   `<who>` acts), though an event taco reads is an `Entry:` condition, no
+   row; `(the executive)` for the executive's own, the doc's last such row
+   its close-out (`CLOSEOUT`), each earlier one an act done mid-run and
+   ticked by `taco record` (`ACT`); a developer row, act or close-out holds
+   every row after it;
    a `Refresh:` line under a phase heading, where the run needs fresh eyes
    once that phase's units are all ticked (none by default): that phase
    closes with a `/settle` unit whose pass starts with the phase-mark audit
@@ -72,13 +89,31 @@ executive can run has every element below, under whatever headings fit.
    count starts too, with no line in the doc (`review-and-refresh.md`;
    `../../executive/references/ends.md` §3); a kickoff
    block in the shape `Session: … Writes: … Context: … Do: … Done: …`, plus
-   `Record: …` only where it differs from `/implement` §7. `Session:`
-   defaults to `/implement` in the doc's repo on its branch, and a block may
-   omit it. Units whose `Writes:` are disjoint by repo run at once: `taco
-   wait` spawns a unit whose `Writes:` all lie in one child in that child's
-   checkout, beside this repo's unit, and a unit writing both repos stays
-   this repo's and writes the child by `git -C`. `Writes:` stands at column 0 or as a
-   `- **Writes:**` bullet. `Tools:` (names from `taco tools`, comma-separated,
+   `Record: …` only where it differs from `/implement` §7. `Session:
+   <skill> in <dir> (<branch>).` names the unit's root: `<dir>` (absolute,
+   or starting `./`, `../` or `~/`) is this doc's checkout or a `children`
+   root, else `kickoff --check` FAILs; other words there are a note. With
+   none, the root is the child its `Writes:` lies wholly in, else the doc's
+   checkout (`/implement` in the doc's repo on its branch), and a block may
+   omit `Session:`. `Writes:` and the block's backticked paths resolve from
+   the root, so a child unit's block cites paths from the child's root.
+   Units whose repos are disjoint run at once: `taco wait` spawns a child
+   unit in the child's checkout, beside this repo's unit; a unit writing two
+   repos runs at the one whose board judges it and commits the other by
+   `env -C <repo> taco commit` (`/implement` §7). A field (`Tier:`,
+   `Session:`, `Writes:`, `Done:`, `Tools:`) is read at a line's start as
+   `Name:`, `- Name:` or `- **Name:**`, and a line that starts with one
+   carries more after ` · ` (`Tier: common · Entry: A.1 ticked.`); a field
+   is one line, one inside a code fence is still the block's, and one
+   mid-line is not read; a fence hides a `#### ` heading and a tick line.
+   `Writes:` is a list split at `;` and `,`: each path resolves from the
+   doc's repo (`../`, `~/`, absolute, through symlinks), a repo root names
+   all of it, `this doc` is the doc, `src/{a,b}.ts` expands,
+   `../kid/ (a.go, b.go)` names only the paths listed under it, and any
+   other word is a note, which keeps the unit this repo's. A repeated pass
+   has a template block, its id ending `.n`, `.k` or `.x` (`#### I.n`),
+   copied for each pass as a block of its own with its own tick line
+   (`#### I.1`); nothing starts, ticks or reads a template as a unit. `Tools:` (names from `taco tools`, comma-separated,
    on a line of its own) only for an MCP server or plugin the unit cannot do
    without, never one that might help; the project's agents' and skills' own
    load by themselves. A heading carries `(review point)`, or `(review point; <a note>)`, where its unit

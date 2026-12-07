@@ -1,10 +1,9 @@
 package main
 
-// taco spawn (REFERENCE.md Run; audit rows C3–C16, C35, C111): one session started
-// under herdr. A unit takes its kickoff as the system prompt's tail; an
-// architect or executive is one of the lifecycle's hand starts (D8), each
-// with its own sentence 1 and first prompt. Every start goes through launch,
-// the start path start-loop shares (C35).
+// taco spawn (REFERENCE.md Run): one session started under herdr. A unit
+// takes its kickoff as the system prompt's tail; an architect or executive is
+// one of the lifecycle's hand starts, each with its own sentence 1 and first
+// prompt. Every start goes through launch, the start path start-loop shares.
 
 import (
 	"bufio"
@@ -24,8 +23,8 @@ import (
 	taco "github.com/InternetComputerOG/taco"
 )
 
-// verdicts is the readiness YAML's first-line verdict list (C14), the one
-// list `taco wait` (coord) matches.
+// verdicts is the readiness YAML's first-line verdict list, the one
+// list `taco wait` matches.
 const verdicts = "GREEN|LOCAL FIX|PARENT REQUIRED|EXTERNAL BLOCK|UNASSESSED"
 
 var (
@@ -36,20 +35,24 @@ var (
 	relDir     = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	backticked = regexp.MustCompile("`[A-Za-z0-9._-][A-Za-z0-9._/-]*`")
 	delegation = regexp.MustCompile(`^Delegated[- ]authority`)
+	signedOff  = regexp.MustCompile(`(?m)^signed-off: [0-9]`) // executive SKILL §1's start grep
 )
 
-// sites are the hand starts (D8): <start> <tier> and its positional count.
+// sites are the hand starts: <start> <tier> and its positional count.
 var sites = map[string]struct {
 	tiers []string
 	npos  int
 }{
-	"refresh":  {[]string{"architect", "executive"}, 3}, // G.5: the review, and its hand-off
+	"refresh":  {[]string{"architect", "executive"}, 3}, // the review, and its hand-off
 	"kick-off": {[]string{"executive"}, 3},              // §6 step 4
 	"chain":    {[]string{"architect"}, 3},              // §8 steps 4–5
 	"restart":  {[]string{"architect", "executive"}, 2}, // §9.8
-	"onboard":  {[]string{"architect"}, 2},              // v002.onboard: taco init's start, and its resume
-	"first":    {[]string{"architect"}, 2},              // v002.onboard O18: the architect's first start
-	"update":   {[]string{"architect"}, 2},              // custom D8: taco update's start, and its resume
+	"onboard":  {[]string{"architect"}, 2},              // taco init's start, and its resume
+	"first":    {[]string{"architect"}, 2},              // the architect's first start
+	"update":   {[]string{"architect"}, 2},              // taco update's start, and its resume
+	"move":     {[]string{"executive"}, 2},              // the run's sessions onto the active account
+	"pause":    {[]string{"executive"}, 2},              // the run's sessions ended, lines kept
+	"resume":   {[]string{"executive"}, 2},              // each paused session resumed by its sid
 }
 
 // start is one session for launch to start.
@@ -59,9 +62,10 @@ type start struct {
 	addDirs, flags      []string // flags carry --settings, the grant merged
 	remote              bool     // --remote-control <name>
 	ap, kickoff, prompt string   // the appended prompt, its file, the first prompt
-	root                string   // a unit's coordinating root, TACO_ROOT in its env (F87)
+	root                string   // a unit's coordinating root, TACO_ROOT in its env
 	tools               *toolSet // what it declares, for launch's OK line
 	path                string   // PATH in its env, when set (the onboarding: this build first)
+	stream              string   // a headless unit's kept stream, "" for an interactive start
 }
 
 func cmdSpawn(e *env, args []string) int {
@@ -104,6 +108,7 @@ func cmdSpawn(e *env, args []string) int {
 	if _, err := exec.LookPath("herdr"); err != nil {
 		return bad("herdr is missing")
 	}
+	fmt.Fprint(e.stdout, tmpWarn())
 	site, isSite := sites[pos[0]]
 	if len(pos) == 1 || !slices.Contains([]string{"architect", "executive"}, pos[1]) {
 		if len(pos) == 1 { // the tier from the block's Tier: line
@@ -126,7 +131,7 @@ func cmdSpawn(e *env, args []string) int {
 		return bad("--note is for a unit")
 	}
 	if !isSite || !slices.Contains(site.tiers, pos[1]) {
-		return badUsage(e, "spawn", "spawn", fmt.Sprintf("`%s %s` is not a start: refresh architect|executive <doc>, kick-off executive <doc>, chain architect <run>, restart architect|executive, onboard architect, first architect, update architect", pos[0], pos[1]))
+		return badUsage(e, "spawn", "spawn", fmt.Sprintf("`%s %s` is not a start: refresh architect|executive <doc>, kick-off executive <doc>, chain architect <run>, restart architect|executive, onboard architect, first architect, update architect, move|pause|resume executive", pos[0], pos[1]))
 	}
 	if len(pos) != site.npos {
 		return badUsage(e, "spawn", "spawn", fmt.Sprintf("%s takes %d arguments, got %d", pos[0], site.npos, len(pos)))
@@ -143,11 +148,19 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 	if !unitID.MatchString(unit) {
 		return badUsage(e, "spawn", "spawn", fmt.Sprintf("unit `%s` is not a step id", unit))
 	}
+	if why := baseClash(root); why != "" {
+		return refuse(e, "repo", why)
+	}
+	// The unit's checkout: --cwd, else the root its block names (unitRoot).
 	c := root
 	if cwdF != "" {
 		c = abs(e.cwd, cwdF)
 		if !isDir(c) {
 			return bad("--cwd " + cwdF + " is not a directory")
+		}
+	} else if hd, _ := header(root); hd["doc"] != "" {
+		if d, err := readPlan(abs(root, hd["doc"])); err == nil && d.find(unit) != nil {
+			c = unitRoot(root, d.find(unit))
 		}
 	}
 	// A parallel unit (lifecycle §10) runs in its own worktree w of the
@@ -186,8 +199,15 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 	if wt && entry != "" {
 		return bad(fmt.Sprintf("--worktree is for a checkout on this harness; %s runs its own (%s)", c, entry))
 	}
+	// Its scratch place (the unit's, its plans and its board log) is
+	// ignored by the clone's own exclude file.
+	if entry != "" {
+		if err := exclude(c, "/work/scratch/"); err != nil {
+			return bad("work/scratch/ in " + c + ": " + err.Error())
+		}
+	}
 	// The kickoff: the file as it is (a send-back or a resume), else rendered
-	// from the header's doc= (C47); --note's text appended either way.
+	// from the header's doc=; --note's text appended either way.
 	hd, _ := header(root)
 	if hd["name"] == "" {
 		return bad("no executive header in work/scratch/executive.md")
@@ -197,6 +217,26 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 	var d *planDoc
 	if hd["doc"] != "" {
 		d, _ = readPlan(abs(root, hd["doc"]))
+	}
+	// The unit's block, read whole before its kickoff is rendered or read:
+	// a fault --check names is refused here, on both unit-start paths.
+	if d != nil {
+		var fs []fault
+		if t := d.passOf(unit); t != nil {
+			fs = []fault{{unit, "template", passLine(unit, t)}}
+		} else if b := d.find(unit); b != nil {
+			fs = append(docFaults(d), blockFaults(root, d, b)...)
+		}
+		for _, f := range fs {
+			fmt.Fprintf(e.stdout, "FAIL %s %s: %s\n", f.unit, f.check, f.why)
+		}
+		if len(fs) > 0 {
+			return refuse(e, "block", fmt.Sprintf("%s in %s does not read whole (the FAIL lines above): write each line they name, then spawn %s again", unit, hd["doc"], unit))
+		}
+	}
+	// A file rendered for another doc or executive is stale: rendered again.
+	if first, _, _ := strings.Cut(string(body), "\n"); d != nil && strings.HasPrefix(first, "You are a `") && (!strings.Contains(first, " of "+kickoffDoc(root, c, hd["doc"])+", in ") || !strings.Contains(first, " named "+hd["name"]+" directs")) {
+		body = nil
 	}
 	render := len(body) == 0
 	if render {
@@ -216,7 +256,7 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 		}
 		body = append(append(body, '\n'), n...)
 	}
-	// UO-I2: a child's kickoff cites only what the child can read.
+	// A child's kickoff cites only what the child can read.
 	if c != root {
 		var leak []string
 		for _, m := range backticked.FindAllString(string(body), -1) {
@@ -241,10 +281,22 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 		return bad(err.Error())
 	}
 	repo := filepath.Base(cwd)
-	ws = homeWS(e, root, ws) // F58: the project's own workspace, wherever the caller runs
+	ws = homeWS(e, root, ws) // the project's own workspace, wherever the caller runs
 
-	if u := reviewLine(root); u != nil { // G.5: from the trigger to the hand-off no unit is spawned
+	if u := reviewLine(root); u != nil { // from the trigger to the hand-off no unit is spawned
 		return refuse(e, "review", u[1]+" in pane "+u[2]+" is reviewing this run: no unit starts before its hand-off")
+	}
+	if hd, _ := header(root); hd["paused"] != "" {
+		return refuse(e, "paused", "this run is paused since "+hd["paused"]+": nothing spawns before taco spawn resume executive")
+	}
+	// A resume of a session held by a usage limit (HELD's act) ends it first,
+	// keeping its line, so it resumes on the account active now.
+	if p := unitLine(root, unit); resume != "" && p != nil && p[3] == resume {
+		if _, held := usageHeld(p[6]); held {
+			if _, err := agentGet(e, p[1]); err == nil && endSession(e, []string{p[1], p[2]}, true) != exitOK {
+				return exitFail
+			}
+		}
 	}
 	if line := herdrReady(e, name); line != "" {
 		fmt.Fprintln(e.stdout, line)
@@ -252,12 +304,12 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 	}
 	// At most one session in a repo's cwd (executive SKILL §3), and a
 	// checkout holds a unit in its own cwd or units in worktrees of it, never
-	// both. A line whose agent herdr reports gone is stale (C11).
-	units := liveUnits(e, root)
+	// both. A line whose agent herdr reports gone is stale.
+	units := liveUnits(e, root, map[bool]string{true: unit}[resume != ""])
 	cn := filepath.Base(c)
 	for _, u := range units {
 		switch {
-		case u[0] == unit && resume == "": // F56: never a second session of one unit
+		case u[0] == unit && resume == "": // never a second session of one unit
 			return refuse(e, "busy", fmt.Sprintf("unit %s is live as %s in pane %s; read it by taco status, or end it (taco end) first", unit, u[1], u[2]))
 		case u[0] == unit:
 			continue
@@ -287,7 +339,7 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 	if len(live) >= 6 {
 		return refuse(e, "cap", fmt.Sprintf("%d units are live (inventory lines and unit worktrees): at most six run at once per loop; spawn after a clean exit", len(live)))
 	}
-	// C46: the checkout on its branch, level with origin after a fetch,
+	// The checkout on its branch, level with origin after a fetch,
 	// before anything is made. A restart keeps its unit's state.
 	if resume == "" {
 		if why := precondition(c, cb, homeBranch(root)); why != "" {
@@ -326,12 +378,12 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 		ap += fmt.Sprintf(" This session runs in its own worktree on branch %s, cut from %s: commit there, never push, and tick no evidence line; before your final board, merge %s in by section 3 of .claude/skills/executive/references/groups.md whenever it holds a commit this branch lacks.", ub, cb, cb)
 	}
 	// The first prompt is the block's skill, so the procedure arrives with it.
-	// F10: a resume restarts its unit's session only when the unit's line
+	// A resume restarts its unit's session only when the unit's line
 	// already carries that sid and this spawn wrote no kickoff; any other
 	// resume hands the session its next unit, whose kickoff it names.
 	prev := unitLine(root, unit)
 	restart := resume != "" && prev != nil && prev[3] == resume && !render && note == ""
-	// F84: Claude Code sends a resumed conversation's recorded system prompt,
+	// Claude Code sends a resumed conversation's recorded system prompt,
 	// so every resume's prompt names the file and carries the tail's rules, in
 	// short: a prompt of about 890 characters was taken as a paste, its skill unrun
 	// (about 600 was not).
@@ -359,8 +411,14 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 	if resume != "" {
 		begin += " " + turn + tl.resumed()
 	}
-	bf := filepath.Join(root, "work", "scratch", "baseline-"+unit+".txt")
-	if resume == "" {
+	bf := baselineFile(root, unit, activeAccount(e))
+	// The line names it on every spawn: a resume handed a new unit writes it,
+	// a restart keeps its unit's own, under the account it now starts on.
+	base, err := []byte(nil), os.ErrNotExist
+	if restart && prev[8] != "-" {
+		base, err = os.ReadFile(filepath.Join(root, prev[8]))
+	}
+	if err != nil {
 		// One path per line: the prefixes `taco exit --baseline` reads.
 		por, _ := exec.Command("git", "-C", c, "status", "--porcelain").Output()
 		var paths []string
@@ -369,9 +427,10 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 				paths = append(paths, l[3:]+"\n")
 			}
 		}
-		if err := os.WriteFile(bf, []byte(strings.Join(paths, "")), 0o644); err != nil {
-			return refuse(e, "baseline", err.Error())
-		}
+		base = []byte(strings.Join(paths, ""))
+	}
+	if err := os.WriteFile(bf, base, 0o644); err != nil {
+		return refuse(e, "baseline", err.Error())
 	}
 	if render || note != "" {
 		os.MkdirAll(filepath.Dir(kf), 0o755)
@@ -379,22 +438,30 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 			return refuse(e, "kickoff", err.Error())
 		}
 	}
+	// a headless unit's stream is kept for the wait, appended across its
+	// runs; an interactive start keeps none, which is how the wait tells them apart.
+	stream := ""
+	if headless(root, tier) {
+		stream = streamOf(root, unit)
+	} else {
+		os.Remove(streamOf(root, unit))
+	}
 	if resume == "" {
-		// F91: a fresh spawn starts with none of an earlier same-id unit's files.
-		for _, f := range []string{scratchOf(root, "yaml", unit), scratchOf(root, "event", unit), filepath.Join(root, "work", "scratch", "record-"+unit+".args")} {
+		// A fresh spawn starts with none of an earlier same-id unit's files.
+		for _, f := range []string{scratchOf(root, "yaml", unit), scratchOf(root, "event", unit), filepath.Join(root, "work", "scratch", "record-"+unit+".args"), streamOf(root, unit)} {
 			os.Remove(f)
 		}
 		if sid == "" {
 			sid = newSID()
 		}
 	}
-	// C48: its own line, the cursor at the log's current size, written under
-	// any header, doc= or not (F9: the Stop gate's skip reads it; only
-	// doc= readers act on doc=). F83: written
+	// Its own line, the cursor at the log's current size, written under
+	// any header, doc= or not (the Stop gate's skip reads it; only
+	// doc= readers act on doc=). Written
 	// before the start (pane -), so no reader sees the checkout idle while
 	// the session starts; kept, with its pane, when the agent exists after a
 	// failed step; else the line it had comes back.
-	red := "0" // R.3 (F27): a resume keeps its plan redirects' count
+	red := "0" // a resume keeps its plan redirects' count
 	line := func(pane, sid, started string) error {
 		var cur int64
 		if fi, err := os.Stat(logPath(e, cwd, sid)); err == nil {
@@ -402,7 +469,7 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 		}
 		return setUnitLine(root, unit, fmt.Sprintf("%s %s %s %s %s %s work %s %s %d", unit, name, pane, sid, repo, started, red, rel(root, bf), cur))
 	}
-	mergeHeld(e, root, wallClock()) // R.5: a stale merge hold goes first; a live one refuses the line
+	mergeHeld(e, root, wallClock()) // a stale merge hold goes first; a live one refuses the line
 	if prev != nil && resume != "" {
 		red = prev[7]
 	}
@@ -414,7 +481,7 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 		return refuse(e, "line", err.Error())
 	}
 	s := start{name: name, tier: tier, ws: ws, cwd: cwd, sid: sid, resume: resume,
-		addDirs: addDirs, flags: flags, ap: ap, kickoff: kf, prompt: begin, root: root}
+		addDirs: addDirs, flags: flags, ap: ap, kickoff: kf, prompt: begin, root: root, stream: stream}
 	pane, sid, started, step, why := startSession(e, s)
 	if step != "" {
 		if _, err := agentGet(e, name); err == nil {
@@ -426,7 +493,7 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 				dropUnitLine(root, unit)
 			}
 			if prev == nil || prev[2] != pane {
-				addHandoff(root, pane) // R.2 (F22): no line names the tab; the wait closes it once read
+				addHandoff(root, pane) // no line names the tab; the wait closes it once read
 			}
 		}
 		fmt.Fprintf(e.stdout, "FAIL %s pane=%s sid=%s: %s\n", step, pane, sid, why)
@@ -436,10 +503,22 @@ func spawnUnit(e *env, root, ws, unit, tier, cwdF string, wt bool, addDirs []str
 		return refuse(e, "line", err.Error())
 	}
 	if prev != nil && prev[2] != pane {
-		addHandoff(root, prev[2]) // R.2 (F22): the resumed session's old tab
+		addHandoff(root, prev[2]) // the resumed session's old tab
 	}
 	fmt.Fprintf(e.stdout, "OK spawn %s pane=%s sid=%s repo=%s started=%s tier=%s kickoff=%s baseline=%s%s\n", name, pane, sid, repo, started, tier, rel(root, kf), rel(root, bf), tl.note())
 	return exitOK
+}
+
+// streamOf is unit's kept stream when it runs headless.
+func streamOf(root, unit string) string {
+	return filepath.Join(root, "work", "scratch", "stream-"+unit+".jsonl")
+}
+
+// sendBack is the send-back line's file beside stream, and the prompt file it
+// reads: stream-<unit>.sh and prompt-<unit>.md.
+func sendBack(stream string) (sh, prompt string) {
+	b := strings.TrimSuffix(stream, ".jsonl")
+	return b + ".sh", filepath.Join(filepath.Dir(b), "prompt-"+strings.TrimPrefix(filepath.Base(b), "stream-")+".md")
 }
 
 func (d *planDoc) findOr(id string) *block {
@@ -451,7 +530,7 @@ func (d *planDoc) findOr(id string) *block {
 
 // precondition is "" when checkout c is on branch cb, its home branch (the
 // one exit expects), holds no stray branch or remote, and is level with its
-// upstream after a fetch, else why not, in exit's own words (F93).
+// upstream after a fetch, else why not, in exit's own words.
 func precondition(c, cb, home string) string {
 	if cb == "" {
 		return c + " is on no branch"
@@ -486,11 +565,40 @@ func precondition(c, cb, home string) string {
 	return why
 }
 
+// baselineFile is unit's baseline file, whose name keeps the account acct its
+// session starts on: a line stays ten fields, every reader of the field reads
+// a path, and with no account the name is as it always was.
+func baselineFile(root, unit, acct string) string {
+	if acct != "" {
+		unit += "-on-" + acct
+	}
+	return filepath.Join(root, "work", "scratch", "baseline-"+unit+".txt")
+}
+
+// lineAccount is the account unit line u's session runs on (baselineFile),
+// "" for a line that keeps none.
+func lineAccount(u []string) string {
+	a, ok := strings.CutPrefix(filepath.Base(u[8]), "baseline-"+u[0]+"-on-")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSuffix(a, ".txt")
+}
+
+// usageHeld is phase's usage hold, its reset plus five minutes: hold: until
+// reported, held: once reported on an account no longer active.
+func usageHeld(phase string) (string, bool) {
+	if h, ok := strings.CutPrefix(phase, "hold:"); ok {
+		return h, true
+	}
+	return strings.CutPrefix(phase, "held:")
+}
+
 // errHeld starts setUnitLine's refusal of a new line under a merge hold.
 const errHeld = "held by a merge: "
 
 // setUnitLine writes unit's inventory line, replacing any line it has. A new
-// line is refused while a merge hold stands (R.5, F34), in the same write
+// line is refused while a merge hold stands, in the same write
 // under executive.lock as taco hold's check, so no spawn slips past it.
 func setUnitLine(root, unit, line string) error {
 	if _, err := os.Stat(filepath.Join(root, "work", "scratch", "executive.md")); err != nil {
@@ -512,7 +620,7 @@ func setUnitLine(root, unit, line string) error {
 			held = h
 			return "", false
 		}
-		// V.1: a unit and the review never stand together, in the same write.
+		// A unit and the review never stand together, in the same write.
 		for _, f := range unitLinesOf(b) {
 			if !had && (unit == reviewID || isReview(f)) {
 				beside = f[0]
@@ -530,16 +638,25 @@ func setUnitLine(root, unit, line string) error {
 	return err
 }
 
-// spawnRole is an architect or executive hand start (D8). Each takes the
+// spawnRole is an architect or executive hand start. Each takes the
 // caller's name from the inventory header, its pane from HERDR_PANE_ID.
 func spawnRole(e *env, root, ws string, pos []string, cwdF, wsF, resume, sid string) int {
 	bad := func(m string) int { return usage(e, "spawn", m) }
 	site, tier := pos[0], pos[1]
+	if f := map[string]func(*env, string, string) int{"move": spawnMove, "pause": spawnPause, "resume": spawnResume}[site]; f != nil {
+		if cwdF != "" || wsF != "" || resume != "" || sid != "" {
+			return bad(site + " takes no --cwd, --workspace, --resume or --sid")
+		}
+		if code := f(e, root, ws); code != exitOK {
+			return code // a conductor's loops go only after it has
+		}
+		return overLoops(e, root, site, f)
+	}
 	if hd, _ := header(root); site == "kick-off" && sid == "" || site == "refresh" {
 		if cwdF != "" || wsF != "" || resume != "" || sid != "" {
 			return bad("--cwd, --workspace, --resume and --sid are not this start's")
 		}
-		if site == "refresh" && hd["doc"] == "" { // R.2 (F32): the frame-prompt refresh went with b01f254
+		if site == "refresh" && hd["doc"] == "" { // the frame-prompt refresh went with b01f254
 			return bad("refresh executive takes an inventory header naming its doc= (taco wait <doc> writes it)")
 		}
 		if tier == "architect" {
@@ -614,9 +731,9 @@ func spawnRole(e *env, root, ws string, pos []string, cwdF, wsF, resume, sid str
 			}
 		}
 		s.ap = fmt.Sprintf("An executive named %s conducts loops on main and restarted this session after it ended; it directs nothing here. This checkout is the parallel loop for run %s on branch run/%s, governed by .claude/skills/executive/references/loops.md.", hd["name"], run, run)
-		s.prompt = "Your session ended and the conductor restarted it: redo your skill's resume step, reconcile and continue. " + s.ap // F84
+		s.prompt = "Your session ended and the conductor restarted it: redo your skill's resume step, reconcile and continue. " + s.ap
 		s.remote = true
-	case "onboard": // v002.onboard: taco init's start, and its resume by hand
+	case "onboard": // taco init's start, and its resume by hand
 		if logDone(root, onboardLog) {
 			return bad("the onboarding is done (" + onboardLog + "); start the architect: " + startLine(root, "first"))
 		}
@@ -629,11 +746,11 @@ func spawnRole(e *env, root, ws string, pos []string, cwdF, wsF, resume, sid str
 		if self, err := os.Executable(); err == nil {
 			s.path = filepath.Dir(self) + string(os.PathListSeparator) + e.getenv("PATH")
 		}
-	case "first": // O18: no first prompt, so the pane waits for the user's /architect <brief>
+	case "first": // no first prompt, so the pane waits for the user's /architect <brief>
 		s.name = pfx + "-architect"
 		s.ap = "The onboarding started this architect; the user types /architect <brief>."
 		s.remote = true
-	case "update": // custom D8: taco update's start, and its resume by hand
+	case "update": // taco update's start, and its resume by hand
 		// Refused only when nothing is pending and the record is done, so a
 		// deleted record never stops a pending update's session.
 		if m := readManifest(root); (m == nil || len(m.pending) == 0) && logDone(root, updateLog) {
@@ -671,17 +788,241 @@ func spawnRole(e *env, root, ws string, pos []string, cwdF, wsF, resume, sid str
 	return launch(e, s)
 }
 
-// spawnExecutive is the coord kick-off and refresh of an executive
-// (coord-design §4): the sid generated, a fresh one started from disk with
+// spawnMove moves the run's sessions onto the account a new session starts on
+// (a usage limit met on one account while another has room): the header's
+// executive is ended, each live unit not kept on that account is ended and
+// resumed there by its own resume (line, sid, herdr name and baseline kept),
+// then the executive is resumed under its name. A session cannot end itself
+// inside its own call, so the executive's own call is refused. A unit herdr
+// reports gone is left to the wait's GONE, whose act is the same resume.
+func spawnMove(e *env, root, ws string) int {
+	bad := func(m string) int { return usage(e, "spawn", m) }
+	active := activeAccount(e)
+	if active == "" {
+		return bad("move: no account launcher marks this session (" + accountPin + " unset, or a CLAUDE_CONFIG_DIR of your own): there is no active account to move to")
+	}
+	hd, _ := header(root)
+	name, esid := hd["name"], headerSid(hd)
+	if name == "" || !sessionID.MatchString(esid) {
+		return bad("move: no executive header naming its session id in work/scratch/executive.md")
+	}
+	if hd["paused"] != "" {
+		return bad("move: the run is paused since " + hd["paused"] + ": taco spawn resume executive resumes it on the active account")
+	}
+	raw, err := agentGet(e, name)
+	exLive, exPane := err == nil, gotAgent(raw).Pane
+	if e.getenv("CLAUDE_CODE_SESSION_ID") == esid || exLive && exPane == e.getenv("HERDR_PANE_ID") {
+		return refuse(e, "move", name+" is this call's caller: a session cannot end itself inside its own call; run the move from another pane")
+	}
+	if u := reviewLine(root); u != nil {
+		return refuse(e, "review", u[1]+" in pane "+u[2]+" is reviewing this run: move after its hand-off")
+	}
+	flags, err := sessionFlags(root, "executive")
+	if err == nil {
+		flags, err = leanFlags(e, flags, "executive", grant(e, root, "", root), root, nil)
+	}
+	if err != nil {
+		return bad(err.Error())
+	}
+	ws = homeWS(e, root, ws) // the executive's workspace, read while it runs
+	if exLive && endSession(e, []string{name, exPane}, true) != exitOK {
+		return exitFail
+	}
+	d, _ := readPlan(abs(root, or(hd["doc"])))
+	var moved, left []string
+	for _, u := range unitLines(root) {
+		if isReview(u) || lineAccount(u) == active {
+			continue
+		}
+		raw, err := agentGet(e, u[1])
+		if err != nil && gone(raw) {
+			continue
+		}
+		if err != nil {
+			fmt.Fprintf(e.stdout, "FAIL move %s: herdr: %s; left on its account\n", u[0], raw)
+			left = append(left, u[0])
+			continue
+		}
+		if d.findOr(u[0]) == nil || d.findOr(u[0]).tier == "" {
+			fmt.Fprintf(e.stdout, "FAIL move %s: no Tier: for it in the header's doc=; left on its account\n", u[0])
+		} else if endSession(e, []string{u[1], gotAgent(raw).Pane}, true) == exitOK && resumeUnit(e, root, ws, d, u) == exitOK {
+			moved = append(moved, u[0])
+			continue
+		}
+		left = append(left, u[0])
+	}
+	if resumeExecutive(e, root, ws, name, esid, flags, "moved to the active Claude account") != exitOK {
+		return exitFail
+	}
+	if len(left) > 0 {
+		fmt.Fprintf(e.stdout, "FAIL move account=%s executive=%s units=%s left=%s: each left unit's line above says why\n", active, name, or(strings.Join(moved, ",")), strings.Join(left, ","))
+		return exitFail
+	}
+	fmt.Fprintf(e.stdout, "OK move account=%s executive=%s units=%s\n", active, name, or(strings.Join(moved, ",")))
+	return exitOK
+}
+
+// resumeUnit resumes unit line u's session by its sid, in its cwd or
+// worktree, at its block's Tier: (as withAct's GONE act).
+func resumeUnit(e *env, root, ws string, d *planDoc, u []string) int {
+	b := d.findOr(u[0])
+	if b == nil || b.tier == "" {
+		fmt.Fprintf(e.stdout, "FAIL resume %s: no Tier: for it in the header's doc=\n", u[0])
+		return exitFail
+	}
+	repo, member := strings.CutSuffix(u[4], "--"+slugOf(u[0]))
+	cwd := ""
+	if c := unitDir(root, repo); c != root {
+		cwd = c
+	}
+	return spawnUnit(e, root, ws, u[0], b.tier, cwd, member, nil, u[3], "", "")
+}
+
+// resumeExecutive resumes the header's executive under its name and sid.
+func resumeExecutive(e *env, root, ws, name, esid string, flags []string, why string) int {
+	if line := herdrReady(e, name); line != "" {
+		fmt.Fprintln(e.stdout, line)
+		return exitFail
+	}
+	return launch(e, start{name: name, tier: "executive", ws: ws, cwd: root, resume: esid, flags: flags, remote: true,
+		ap:     "As this run's executive coordinator session, you hold the developer's delegated authority." + sentences23(e),
+		prompt: "Your session was " + why + " and resumed: redo your skill's resume step, reconcile and continue."})
+}
+
+// spawnPause is the pause: the header marked paused=<time>, the
+// executive ended, and each unit's session ended with its line kept at
+// phase paused (sid, name and baseline kept), so nothing spawns and no wait
+// reports it GONE. A second pause ends what is live again.
+func spawnPause(e *env, root, ws string) int {
+	hd, _ := header(root)
+	name, esid := hd["name"], headerSid(hd)
+	if name == "" || !sessionID.MatchString(esid) {
+		return usage(e, "spawn", "pause: no executive header naming its session id in work/scratch/executive.md")
+	}
+	raw, err := agentGet(e, name)
+	exLive, exPane := err == nil, gotAgent(raw).Pane
+	if e.getenv("CLAUDE_CODE_SESSION_ID") == esid || exLive && exPane == e.getenv("HERDR_PANE_ID") {
+		return refuse(e, "pause", name+" is this call's caller: a session cannot end itself inside its own call; run the pause from another pane")
+	}
+	if u := reviewLine(root); u != nil {
+		return refuse(e, "review", u[1]+" in pane "+u[2]+" is reviewing this run: pause after its hand-off")
+	}
+	if hd["paused"] == "" {
+		setHeader(root, "paused", now())
+	}
+	if exLive && endSession(e, []string{name, exPane}, true) != exitOK {
+		return exitFail
+	}
+	var paused, left []string
+	for _, u := range unitLines(root) {
+		if raw, err := agentGet(e, u[1]); err == nil {
+			if endSession(e, []string{u[1], gotAgent(raw).Pane}, true) != exitOK {
+				left = append(left, u[0])
+				continue
+			}
+		} else if !gone(raw) {
+			fmt.Fprintf(e.stdout, "FAIL pause %s: herdr: %s; left live\n", u[0], raw)
+			left = append(left, u[0])
+			continue
+		}
+		u[6] = "paused"
+		setUnitLine(root, u[0], strings.Join(u, " "))
+		paused = append(paused, u[0])
+	}
+	if len(left) > 0 {
+		fmt.Fprintf(e.stdout, "FAIL pause executive=%s units=%s left=%s: each left unit's line above says why\n", name, or(strings.Join(paused, ",")), strings.Join(left, ","))
+		return exitFail
+	}
+	fmt.Fprintf(e.stdout, "OK pause executive=%s units=%s: taco spawn resume executive resumes each by its sid\n", name, or(strings.Join(paused, ",")))
+	return exitOK
+}
+
+// spawnResume is the resume: the mark cleared, each paused unit resumed
+// by its sid, then the executive under its name.
+func spawnResume(e *env, root, ws string) int {
+	hd, _ := header(root)
+	name, esid := hd["name"], headerSid(hd)
+	if name == "" || !sessionID.MatchString(esid) {
+		return usage(e, "spawn", "resume: no executive header naming its session id in work/scratch/executive.md")
+	}
+	if hd["paused"] == "" {
+		return usage(e, "spawn", "resume: "+name+"'s run is not paused (no paused= on its header)")
+	}
+	flags, err := sessionFlags(root, "executive")
+	if err == nil {
+		flags, err = leanFlags(e, flags, "executive", grant(e, root, "", root), root, nil)
+	}
+	if err != nil {
+		return usage(e, "spawn", err.Error())
+	}
+	setHeader(root, "paused", "")
+	d, _ := readPlan(abs(root, or(hd["doc"])))
+	var resumed, left []string
+	for _, u := range unitLines(root) {
+		if u[6] != "paused" {
+			continue
+		}
+		if resumeUnit(e, root, ws, d, u) != exitOK {
+			left = append(left, u[0])
+			continue
+		}
+		resumed = append(resumed, u[0])
+	}
+	if resumeExecutive(e, root, ws, name, esid, flags, "paused") != exitOK {
+		return exitFail
+	}
+	if len(left) > 0 {
+		fmt.Fprintf(e.stdout, "FAIL resume executive=%s units=%s left=%s: each left unit's line above says why; the wait reports it GONE\n", name, or(strings.Join(resumed, ",")), strings.Join(left, ","))
+		return exitFail
+	}
+	fmt.Fprintf(e.stdout, "OK resume executive=%s units=%s\n", name, or(strings.Join(resumed, ",")))
+	return exitOK
+}
+
+// overLoops is the conductor's form of move, pause and resume: each loop
+// line's own verb, run in its checkout from this pane, which is not that
+// loop's executive.
+func overLoops(e *env, root, site string, f func(*env, string, string) int) int {
+	code := exitOK
+	for _, l := range loopLines(root) {
+		var kids []string
+		if len(l) == 6 && l[4] != "-" {
+			kids = strings.Split(l[4], ",")
+		}
+		lay, msg := layout{}, "malformed loop line"
+		if len(l) == 6 {
+			lay, msg = loopLayout(root, l[1], kids)
+		}
+		if msg != "" {
+			fmt.Fprintf(e.stdout, "FAIL %s loop %s: %s\n", site, l[1], msg)
+			code = exitFail
+			continue
+		}
+		par := filepath.Join(lay.dir, lay.rels[0])
+		if f(&env{e.stdin, e.stdout, e.stderr, par, e.getenv}, par, l[2]) != exitOK {
+			code = exitFail
+		}
+	}
+	return code
+}
+
+// spawnExecutive is the kick-off and refresh of an executive: the sid
+// generated, a fresh one started from disk with
 // the prompt /executive <doc>, and the header written with doc= and base=. A
 // kick-off ends the previous executive first, its last message saved. A
-// refresh (G.5) ends nobody: the header, rewritten before the start, names
+// refresh ends nobody: the header, rewritten before the start, names
 // the old executive and the review architect in handoff=, and the new one's
 // first wait ends each once it is idle, so no turn is cut off.
 func spawnExecutive(e *env, root, ws, site, doc string) int {
 	bad := func(m string) int { return usage(e, "spawn", m) }
 	if !exists(abs(root, doc)) {
 		return bad("no doc at " + doc)
+	}
+	// the executive's start reads the sign-off; the start refuses
+	// first. The ledger, a conductor's doc, needs none (executive SKILL §1).
+	if b, _ := os.ReadFile(abs(root, doc)); filepath.Clean(doc) != filepath.Join("work", "ledger.md") && !signedOff.Match(b) {
+		fmt.Fprintln(e.stdout, "FAIL precondition: "+doc+" has no sign-off line: write `signed-off: <YYYY-MM-DD> — <who>` in its §0 (architect SKILL §5), commit it, then rerun")
+		return exitUsage
 	}
 	pfx, msg := prefixOf(root, readObj(filepath.Join(root, projectJSON)))
 	if msg != "" {
@@ -727,7 +1068,7 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 	review, reviews := reviewLine(root), mustInt(hd["reviews"])
 	// the review's own hand-off; its line's pane is - until its start is done
 	handed := site == "refresh" && review != nil && (pane == review[2] || review[3] == e.getenv("CLAUDE_CODE_SESSION_ID"))
-	takeover := ""                                                    // the sid of the session whose wait watches the start
+	takeover := "" // the sid of the session whose wait watches the start
 	if site == "refresh" {
 		esid := e.getenv("CLAUDE_CODE_SESSION_ID")
 		switch {
@@ -749,7 +1090,7 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 		}
 	}
 	// A kick-off starts only once the previous run closed, its executive live
-	// or gone (R.2, F23): the new header would drop a unit line unread.
+	// or gone: the new header would drop a unit line unread.
 	if site == "kick-off" {
 		for _, l := range inv0[1:] {
 			if f := strings.Fields(l); len(f) == 10 && f[0] != "loop" {
@@ -766,7 +1107,7 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 			}
 		}
 	}
-	// F38: a kick-off runs the architect's kickoff --check on the new doc.
+	// A kick-off runs the architect's kickoff --check on the new doc.
 	if site == "kick-off" {
 		var out strings.Builder
 		if d, err := readPlan(abs(root, doc)); err != nil || kickoffCheck(&env{nil, &out, &out, root, e.getenv}, root, d) != exitOK {
@@ -789,7 +1130,7 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 	if oldPane != "" {
 		os.WriteFile(filepath.Join(root, "work", "scratch", "last-"+old+".txt"), []byte(lastMessage(e, hd["sid"], oldPane)), 0o644)
 	}
-	// R.1 (F20): a caller cannot end itself inside its own call, so the new
+	// A caller cannot end itself inside its own call, so the new
 	// header's handoff= names it and the new executive's wait ends it once idle.
 	if site == "refresh" {
 		// ended by the new executive's wait once idle
@@ -813,7 +1154,7 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 	s := start{name: name, tier: "executive", ws: ws, cwd: root, sid: newSID(), flags: flags, remote: true,
 		ap:     "As this run's executive coordinator session, you hold the developer's delegated authority." + sentences23(e),
 		prompt: "/executive " + doc}
-	// G.5: the refresh's header comes before its session, so the old wait
+	// The refresh's header comes before its session, so the old wait
 	// stops driving and the new one's first wait finds its own sid.
 	var restore func()
 	if site == "refresh" {
@@ -873,13 +1214,13 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 		if restore != nil {
 			restore()
 		}
-		// R.2 (F22): no wait reads this header once its executive is ended, so
+		// No wait reads this header once its executive is ended, so
 		// the tab this start made is read once and closed here.
 		why += closeFailed(e, root, p)
 		fmt.Fprintf(e.stdout, "FAIL %s pane=%s sid=%s: %s\n", step, p, sid, why)
 		return exitFail
 	}
-	if site == "kick-off" { // R.3 (F24): after the start, so a failed one's saved screen outlives its retry
+	if site == "kick-off" { // after the start, so a failed one's saved screen outlives its retry
 		clearRun(e, root, doc, hd)
 	}
 	base := or(gitOut(root, "rev-parse", "--short", "HEAD"))
@@ -887,13 +1228,13 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 		fmt.Fprintf(e.stdout, "OK spawn %s pane=%s sid=%s repo=%s started=%s tier=executive\n", name, p, sid, filepath.Base(root), started)
 		return exitOK
 	}
-	if err := editInv(root, func(b string) (string, bool) { // F83: the inventory as it is now, not as read before the start
+	if err := editInv(root, func(b string) (string, bool) { // the inventory as it is now, not as read before the start
 		lines := strings.Split(strings.TrimRight(b, "\n"), "\n")
 		ho := []string{}
 		if caller != "" {
 			ho = append(ho, caller)
 		}
-		for _, kv := range strings.Fields(lines[0]) { // R.2 (F22): a recorded tab outlives the old header
+		for _, kv := range strings.Fields(lines[0]) { // a recorded tab outlives the old header
 			if v, ok := strings.CutPrefix(kv, "handoff="); ok {
 				for _, x := range strings.Split(v, ",") {
 					if strings.Contains(x, ":") && !slices.Contains(ho, x) {
@@ -905,7 +1246,7 @@ func spawnExecutive(e *env, root, ws, site, doc string) int {
 		h := fmt.Sprintf("# executive %s %s started=%s progress=%s refresh=0 handoff=%s doc=%s base=%s", name, sid, started, started, or(strings.Join(ho, ",")), doc, base)
 		var rest []string
 		for _, l := range lines[1:] {
-			if strings.HasPrefix(l, "loop ") || mergeHold(l) != nil { // R.5: a merge hold outlives the old header
+			if strings.HasPrefix(l, "loop ") || mergeHold(l) != nil { // a merge hold outlives the old header
 				rest = append(rest, l)
 			}
 		}
@@ -926,8 +1267,8 @@ func replaceable(hd map[string]string, gone bool) bool {
 }
 
 // callerName is the herdr agent on pane, "" when none is; a nameless one
-// takes back its title by agentGet's rename (F41), else is named as, or with
-// as "" <prefix>-caller-<pane> (R.2, F28: a hand-launched architect), so
+// takes back its title by agentGet's rename, else is named as, or with
+// as "" <prefix>-caller-<pane> (a hand-launched architect), so
 // handoff= names it and the wait ends it by taco end, never a shell left
 // behind.
 func callerName(e *env, root, pane, as string) string {
@@ -964,7 +1305,7 @@ func callerName(e *env, root, pane, as string) string {
 
 // addHandoff adds entry, a session name or a pane id, to the header's
 // handoff=, where the executive's taco wait reads its screen once and ends or
-// closes it (R.2, F22): a failed start's tab, a resumed unit's old pane, a
+// closes it: a failed start's tab, a resumed unit's old pane, a
 // stray session.
 func addHandoff(root, entry string) {
 	if entry == "" || entry == "-" {
@@ -978,9 +1319,9 @@ func addHandoff(root, entry string) {
 	})
 }
 
-// editHandoff rewrites the header's handoff= as it is now, in one write (V.1:
-// a list read before a hand-off never goes over the hand-off's). With no
-// review architect left in it reviewed= goes (G.5: its session is gone, and
+// editHandoff rewrites the header's handoff= as it is now, in one write (a
+// list read before a hand-off never goes over the hand-off's). With no
+// review architect left in it reviewed= goes (its session is gone, and
 // its pane id may be another's next).
 func editHandoff(root string, f func([]string) []string) {
 	editInv(root, func(b string) (string, bool) {
@@ -1019,7 +1360,7 @@ func lastMessage(e *env, sid, pane string) string {
 }
 
 // transcriptLast is session sid's last assistant text from its transcript,
-// "" when there is none (coord-design §4: exit, wait and the end check).
+// "" when there is none (exit, wait and the end check).
 func transcriptLast(e *env, sid string) string {
 	conf := e.getenv("CLAUDE_CONFIG_DIR")
 	if conf == "" {
@@ -1050,14 +1391,14 @@ func transcriptLast(e *env, sid string) string {
 	return last
 }
 
-// herdrFloor is the only herdr version tested (v002.install, C12).
+// herdrFloor is the only herdr version tested.
 const herdrFloor = "0.9.1"
 
-// herdrVersion is the version rule taco init and herdrReady share (setup
-// D7): herdr on PATH, `herdr status --json` parsing, a client at least
+// herdrVersion is the version rule taco init and herdrReady share:
+// herdr on PATH, `herdr status --json` parsing, a client at least
 // herdrFloor and, inside herdr, a server on the client's version. Outside
-// herdr the client alone decides: its part of the status needs no server
-// (A6). It returns the failing step and why, naming the fix; "" passes.
+// herdr the client alone decides: its part of the status needs no server.
+// It returns the failing step and why, naming the fix; "" passes.
 func herdrVersion(e *env, inside bool) (step, why string) {
 	if _, err := exec.LookPath("herdr"); err != nil {
 		return "herdr-missing", "herdr is not on PATH; install herdr " + herdrFloor + " or later and put it on PATH"
@@ -1099,7 +1440,7 @@ func versionAtLeast(v, floor string) bool {
 }
 
 // herdrReady refuses, before anything is made, a herdr that fails the
-// version rule (UO-I6), a prefix another project's live agent holds (F58)
+// version rule, a prefix another project's live agent holds
 // and a name already live. "" when all pass.
 func herdrReady(e *env, name string) string {
 	if step, why := herdrVersion(e, true); step != "" {
@@ -1121,10 +1462,10 @@ func herdrReady(e *env, name string) string {
 	return ""
 }
 
-// launch is the start path every session shares (C16, C35): the tab, the
+// launch is the start path every session shares: the tab, the
 // session, the first prompt, then the OK line with the inventory's values.
-// It presses no key but the trust row and the F2 Enter below: a failed step leaves what it made open, for the
-// executive's taco wait to read once and close (R.2, F22); with no executive
+// It presses no key but the trust row and the stalled prompt's Enter below: a failed step leaves what it made open, for the
+// executive's taco wait to read once and close; with no executive
 // header (the onboarding's sites) no wait reads it, so it is closed here.
 func launch(e *env, s start) int {
 	pane, sid, started, step, why := startSession(e, s)
@@ -1142,14 +1483,26 @@ func launch(e *env, s start) int {
 	return exitOK
 }
 
-// sessionTmp is the sessions' CLAUDE_CODE_TMPDIR, under the user's cache
-// folder (XDG_CACHE_HOME, else ~/.cache).
+// sessionTmp holds the sessions' temp folders, under the user's cache folder
+// (XDG_CACHE_HOME, else ~/.cache): on disk, since /tmp is often a tmpfs that
+// a session's tests and builds fill.
 func sessionTmp(e *env) string {
 	c := e.getenv("XDG_CACHE_HOME")
 	if !filepath.IsAbs(c) {
 		c = filepath.Join(e.getenv("HOME"), ".cache")
 	}
 	return filepath.Join(c, "taco", "tmp")
+}
+
+// tmpEnv is one session's temp env: TMPDIR and CLAUDE_CODE_TMPDIR both in
+// its own folder sessionTmp/<sid>, made here, so its tools, tests and task
+// outputs stay off /tmp and the folder names its owner; and no Python
+// bytecode, so a read-only session that imports a script writes no
+// __pycache__ into the tree. A resume reuses its sid's folder.
+func tmpEnv(e *env, sid string) []string {
+	d := filepath.Join(sessionTmp(e), sid)
+	os.MkdirAll(d, 0o700)
+	return []string{"TMPDIR=" + d, "CLAUDE_CODE_TMPDIR=" + d, "PYTHONDONTWRITEBYTECODE=1"}
 }
 
 // startSession is launch's steps, printing nothing: step is the failed
@@ -1169,10 +1522,15 @@ func startSession(e *env, s start) (pane, sid, started, step, why string) {
 	if s.path != "" {
 		tab = append(tab, "--env", "PATH="+s.path)
 	}
-	// Task outputs and scratchpads on disk, off the tmpfs (F52); kept.
-	tmp := sessionTmp(e)
-	os.MkdirAll(tmp, 0o700)
-	tab = append(tab, "--env", "CLAUDE_CODE_TMPDIR="+tmp)
+	id := s.resume
+	if id == "" {
+		if id = s.sid; id == "" {
+			id = newSID()
+		}
+	}
+	for _, kv := range tmpEnv(e, id) {
+		tab = append(tab, "--env", kv)
+	}
 	out, err := herdr(e, tab...)
 	if err != nil {
 		return fail("tab-create", out)
@@ -1191,11 +1549,9 @@ func startSession(e *env, s start) (pane, sid, started, step, why string) {
 	if plansDir(s.cwd) != "" {
 		os.MkdirAll(filepath.Join(s.cwd, plansRel), 0o755)
 	}
+	sid = id
 	sess := []string{"--resume", s.resume}
 	if s.resume == "" {
-		if sid = s.sid; sid == "" {
-			sid = newSID()
-		}
 		sess = []string{"--session-id", sid}
 	}
 	a := append([]string{"agent", "start", s.name, "--kind", "claude", "--pane", pane, "--timeout", "120000", "--", "--name", s.name}, sess...)
@@ -1215,6 +1571,34 @@ func startSession(e *env, s start) (pane, sid, started, step, why string) {
 		a = append(a, "--append-system-prompt-file", s.kickoff)
 	}
 	started = time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	if s.stream != "" {
+		// claude -p typed into the pane, its stream shown there and kept;
+		// the send-back, the same flags resumed on the unit's prompt file,
+		// waits beside the stream for the act lines to run in this pane.
+		cl := append([]string{"claude", "-p", "--output-format", "stream-json", "--verbose", "--name", s.name}, a[12+len(sess):]...) // after agent start's `-- --name <name> <sess>`
+		tee := " | tee -a " + shellLine([]string{s.stream})
+		sh, prompt := sendBack(s.stream)
+		back := append(slices.Clone(cl[:7]), "--resume", sid)
+		for i := 7; i < len(cl); i++ {
+			if cl[i] == "--append-system-prompt" || cl[i] == "--append-system-prompt-file" {
+				i++ // a resumed conversation sends its recorded system prompt
+				continue
+			}
+			back = append(back, cl[i])
+		}
+		if err := os.WriteFile(sh, []byte(shellLine(back)+" < "+shellLine([]string{prompt})+tee+"\n"), 0o644); err != nil {
+			return fail("send-back", err.Error())
+		}
+		if f, err := os.OpenFile(s.stream, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+			f.Close()
+		}
+		run := append(slices.Clone(cl[:7]), sess...)
+		run = append(append(run, cl[7:]...), s.prompt)
+		if out, err := herdr(e, "pane", "run", pane, shellLine(run)+tee); err != nil {
+			return fail("pane-run", out)
+		}
+		return pane, sid, started, "", ""
+	}
 	out, err = herdr(e, a...)
 	// A first start in a new folder shows Claude's folder-trust dialog,
 	// whose default row is "No, exit": in the session's own root, take the
@@ -1224,7 +1608,7 @@ func startSession(e *env, s start) (pane, sid, started, step, why string) {
 		herdr(e, "pane", "send-keys", pane, "down")
 		herdr(e, "pane", "send-keys", pane, "enter")
 		out, err = herdr(e, "agent", "wait", s.name, "--until", "idle", "--timeout", "120000")
-		// V.1 (F56): herdr reads idle as soon as the dialog is gone, before
+		// Herdr reads idle as soon as the dialog is gone, before
 		// Claude has drawn its input box; an Enter typed then is lost.
 		for end := time.Now().Add(promptPatience); err == nil && !inputBox(e, pane) && time.Now().Before(end); {
 			time.Sleep(200 * time.Millisecond)
@@ -1237,8 +1621,8 @@ func startSession(e *env, s start) (pane, sid, started, step, why string) {
 		return pane, sid, started, "", ""
 	}
 	out, err = herdr(e, "agent", "prompt", s.name, s.prompt, "--wait", "--until", "working", "--until", "blocked", "--timeout", "15000")
-	// herdr's 5000 ms stall (F2): the prompt sat typed in the input box, its
-	// Enter lost to a TUI still settling. Submit it, and again (F56: Claude's
+	// herdr's 5000 ms stall: the prompt sat typed in the input box, its
+	// Enter lost to a TUI still settling. Submit it, and again (Claude's
 	// command menu takes the first) while it is still typed and the pane is at
 	// no dialog; the text goes once.
 	if err != nil && strings.Contains(out, "agent_prompt_stalled") && promptTyped(e, pane, s.prompt) {
@@ -1256,7 +1640,7 @@ func startSession(e *env, s start) (pane, sid, started, step, why string) {
 }
 
 // closeFailed reads a failed start's tab once into
-// work/scratch/last-<pane>.txt and closes it (R.2, F22): "", or why the tab
+// work/scratch/last-<pane>.txt and closes it: "", or why the tab
 // was left open. "-" is no tab.
 func closeFailed(e *env, root, p string) string {
 	if p == "-" {
@@ -1271,11 +1655,12 @@ func closeFailed(e *env, root, p string) string {
 	return ""
 }
 
-// onboardLog is the onboarding skill's step log (v002.onboard, D5).
+// onboardLog is the onboarding skill's step log.
 const onboardLog = "work/scratch/onboard.md"
 
 // logDone is a step log or record holding a line that is `done` alone, which
-// O19 and taco update write (a step's own line, `O4 done`, is not it).
+// the onboarding skill and taco update write (a step's own line, such as
+// `O4 done`, is not it).
 func logDone(root, log string) bool {
 	b, _ := os.ReadFile(filepath.Join(root, log))
 	for _, l := range strings.Split(string(b), "\n") {
@@ -1296,7 +1681,7 @@ func startLine(root, site string) string {
 // (a server's config may hold a secret), each into a file of its own, mode 0600 under $XDG_RUNTIME_DIR/taco (a tmpfs: memory, not disk), and
 // passes its path. herdr types a start's argv into the pane's shell, so an
 // inline JSON lands in the terminal and, at the user file's size, outlasts
-// the start timeout while it is typed (coord B.1).
+// the start timeout while it is typed.
 func settingsFile(e *env, flags []string, sid string) ([]string, error) {
 	out := slices.Clone(flags)
 	for flag, f := range map[string]string{"--settings": runtimeSettings(e, sid), "--mcp-config": runtimeMCP(e, sid)} {
@@ -1330,18 +1715,21 @@ func runtimeMCP(e *env, sid string) string {
 }
 
 // dropSettings deletes the runtime settings and MCP config files of the session named name:
-// its sid from its inventory line or the header (B.1's deferred item, F10).
-func dropSettings(e *env, root, name string) {
+// by own, its sid read from the session itself, and by the sid its inventory
+// line or the header holds.
+func dropSettings(e *env, root, name, own string) {
+	sids := []string{own}
 	b, _ := os.ReadFile(filepath.Join(root, "work", "scratch", "executive.md"))
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Fields(l)
-		sid := ""
 		switch {
 		case len(f) == 10 && f[1] == name:
-			sid = f[3]
+			sids = append(sids, f[3])
 		case len(f) >= 4 && f[0] == "#" && f[1] == "executive" && f[2] == name:
-			sid = f[3]
+			sids = append(sids, f[3])
 		}
+	}
+	for _, sid := range sids {
 		if sessionID.MatchString(sid) {
 			os.Remove(runtimeSettings(e, sid))
 			os.Remove(runtimeMCP(e, sid))
@@ -1411,7 +1799,7 @@ func sentence1(name string) string {
 
 // sentences23 is herdr-loop §1's sentence 2, only when the developer's
 // settings carry a Delegated-authority line. Sentence 3 went with the
-// AskUserQuestion tool (F78); sentence 4 is dropped (C13).
+// AskUserQuestion tool; sentence 4 is dropped.
 func sentences23(e *env) string {
 	s := ""
 	files := []string{filepath.Join(e.getenv("HOME"), ".claude", "settings.json")}
@@ -1434,10 +1822,10 @@ func sentences23(e *env) string {
 	return s
 }
 
-// grant is the session's permissions.additionalDirectories (C9): each
+// grant is the session's permissions.additionalDirectories: each
 // `children` entry of its checkout c that exists, at neither c's root nor
 // above it, a child inside c read in the worktree w. The plan file is not
-// granted here: plansDir puts it inside the project (F2).
+// granted here: plansDir puts it inside the project.
 func grant(e *env, c, w, cwd string) []string {
 	var g []string
 	for _, p := range children(readObj(filepath.Join(c, projectJSON)), c) {
@@ -1453,7 +1841,7 @@ func grant(e *env, c, w, cwd string) []string {
 	return slices.Compact(g)
 }
 
-// plansDir is the plansDirectory a session in checkout c takes (F2): a write
+// plansDir is the plansDirectory a session in checkout c takes: a write
 // to ~/.claude/plans goes through a symlink here, and Claude Code asks for
 // any write whose path leaves the working directory through a link, granted
 // directory or not. Inside the project, ignored by Git, nothing asks. ""
@@ -1467,9 +1855,9 @@ func plansDir(c string) string {
 	return plansRel
 }
 
-// userSettings is the user settings file's keys a lean session needs (D16),
+// userSettings is the user settings file's keys a lean session needs,
 // every env key with them: the JSON goes as a 0600 tmpfs file, never an
-// argument (settingsFile), so a deploying unit keeps its tokens (F10).
+// argument (settingsFile), so a deploying unit keeps its tokens.
 func userSettings(e *env) map[string]any {
 	f := filepath.Join(e.getenv("HOME"), ".claude", "settings.json")
 	if conf := newConf(e); conf != "" {
@@ -1484,15 +1872,15 @@ func userSettings(e *env) map[string]any {
 	return m
 }
 
-// leanFlags is the lean start (D16, coord-design §7.5): the user setting
+// leanFlags is the lean start: the user setting
 // source and the user's MCP servers dropped, the user file's four keys, the
 // role's style (an architect's or executive's; a unit's is in its flags), the
 // grant and plansDir carried in the one --settings JSON, which settingsFile
-// moves to a runtime file; it is never written to the log. F78: the tools and
+// moves to a runtime file; it is never written to the log. The tools and
 // bundled skills no harness session calls are left out, each by its
 // documented switch, but the executive keeps ScheduleWakeup for a wait on a
-// clock (F11). What the session declares (tl, taco tools) is added; with none
-// the flags are the same to the byte. F77: every role but the executive caches for five minutes; the
+// clock. What the session declares (tl, taco tools) is added; with none
+// the flags are the same to the byte. Every role but the executive caches for five minutes; the
 // executive sleeps in taco wait and keeps the hour.
 func leanFlags(e *env, flags []string, role string, g []string, c string, tl *toolSet) ([]string, error) {
 	u := userSettings(e)
@@ -1509,7 +1897,7 @@ func leanFlags(e *env, flags []string, role string, g []string, c string, tl *to
 	if role == "architect" || role == "executive" {
 		style = role
 	}
-	if h := logHooks(c); h != nil {
+	if h := childHooks(c); h != nil {
 		u["hooks"] = h
 	}
 	lean := tl.flags([]string{"--setting-sources", "project,local", "--strict-mcp-config", "--disallowedTools", off}, u)
@@ -1517,42 +1905,70 @@ func leanFlags(e *env, flags []string, role string, g []string, c string, tl *to
 	return append(out, lean...), err
 }
 
-// logHooks is the payload's observe-only `taco hook log` bindings, every
-// event it logs and nothing else (no guard, no gate), for a session whose
-// checkout c binds none in its project or local settings: a child on its own
-// harness (F102, fix3 D4). Claude Code adds a --settings file's hooks to the
-// project's, so c's own files and hook list stay as they are; its log lands
-// under c's name, where the wait and the exit read the unit. nil when c binds
-// it, so no session logs twice.
-func logHooks(c string) map[string]any {
-	isLog := func(h any) bool {
-		cmd, _ := asMap(h)["command"].(string)
-		return strings.HasPrefix(strings.TrimSpace(cmd), "taco hook log")
+// childHooks is a session's added hooks in checkout c: the payload's
+// observe-only `taco hook log` bindings, every event it logs, where c binds
+// none in its project or local settings; and the payload's Stop gate where c
+// holds no project.json (a child on its own harness, whose unit's GREEN the
+// gate's end check reads at its root), whether or not c binds the log.
+// Claude Code adds a --settings file's hooks to the project's, so c's own
+// files and hook list stay as they are; its log lands under c's name, where
+// the wait and the exit read the unit. nil for neither, so no session logs
+// twice.
+func childHooks(c string) map[string]any {
+	out := map[string]any{}
+	pl, _ := taco.Payload.ReadFile("payload/.claude/settings.json")
+	if !bindsLog(c) {
+		out = payloadHooks(pl, isLog)
 	}
-	each := func(hooks map[string]any, f func(ev string, hs []any)) {
-		for ev, gs := range hooks {
-			gl, _ := gs.([]any)
-			for _, g := range gl {
-				hs, _ := asMap(g)["hooks"].([]any)
-				f(ev, hs)
-			}
+	if !exists(filepath.Join(c, projectJSON)) {
+		for ev, gs := range payloadHooks(pl, func(h any) bool { return asMap(h)["command"] == "taco hook stop-gate" }) {
+			l, _ := out[ev].([]any)
+			out[ev] = append(l, gs.([]any)...)
 		}
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// isLog is a hook entry whose command is `taco hook log`.
+func isLog(h any) bool {
+	cmd, _ := asMap(h)["command"].(string)
+	return strings.HasPrefix(strings.TrimSpace(cmd), "taco hook log")
+}
+
+// eachHook calls f with each event's entries of every group in hooks.
+func eachHook(hooks map[string]any, f func(ev string, hs []any)) {
+	for ev, gs := range hooks {
+		gl, _ := gs.([]any)
+		for _, g := range gl {
+			hs, _ := asMap(g)["hooks"].([]any)
+			f(ev, hs)
+		}
+	}
+}
+
+// bindsLog reports whether checkout c's project or local settings bind
+// `taco hook log`.
+func bindsLog(c string) bool {
 	bound := false
 	for _, f := range []string{"settings.json", "settings.local.json"} {
-		each(asMap(readObj(filepath.Join(c, ".claude", f))["hooks"]), func(_ string, hs []any) {
+		eachHook(asMap(readObj(filepath.Join(c, ".claude", f))["hooks"]), func(_ string, hs []any) {
 			bound = bound || slices.ContainsFunc(hs, isLog)
 		})
 	}
-	if bound {
-		return nil
-	}
+	return bound
+}
+
+// payloadHooks is the entries of the payload settings b that keep holds,
+// each in a group of its own, by event.
+func payloadHooks(b []byte, keep func(any) bool) map[string]any {
 	var p map[string]any
-	b, _ := taco.Payload.ReadFile("payload/.claude/settings.json")
 	json.Unmarshal(b, &p)
 	out := map[string]any{}
-	each(asMap(p["hooks"]), func(ev string, hs []any) {
-		if i := slices.IndexFunc(hs, isLog); i >= 0 {
+	eachHook(asMap(p["hooks"]), func(ev string, hs []any) {
+		if i := slices.IndexFunc(hs, keep); i >= 0 {
 			l, _ := out[ev].([]any)
 			out[ev] = append(l, map[string]any{"hooks": []any{hs[i]}})
 		}
@@ -1602,8 +2018,8 @@ func withSettings(flags []string, style string, g []string, u map[string]any) ([
 
 // liveUnits is the inventory's unit lines, each split into its ten fields,
 // without the stale ones: a line whose agent herdr reports gone is printed
-// for reconcile and passed (C11).
-func liveUnits(e *env, root string) [][]string {
+// for reconcile and passed, but for unit resumed, which this spawn resumes.
+func liveUnits(e *env, root, resumed string) [][]string {
 	f, err := os.Open(filepath.Join(root, "work", "scratch", "executive.md"))
 	if err != nil {
 		return nil
@@ -1613,11 +2029,13 @@ func liveUnits(e *env, root string) [][]string {
 	s := bufio.NewScanner(f)
 	for s.Scan() {
 		u := strings.Fields(s.Text())
-		if len(u) != 10 || strings.HasPrefix(u[0], "#") || u[0] == "loop" {
+		if len(u) != 10 || strings.HasPrefix(u[0], "#") || u[0] == "loop" || u[6] == "paused" { // a paused line is no live unit, and no stale one
 			continue
 		}
 		if out, err := agentGet(e, u[1]); err != nil && gone(out) {
-			fmt.Fprintf(e.stdout, "stale %s %s: herdr reports it gone; taco wait reports it GONE\n", u[0], u[1])
+			if u[0] != resumed { // the line this spawn resumes is no stale one
+				fmt.Fprintf(e.stdout, "stale %s %s: herdr reports it gone; taco wait reports it GONE\n", u[0], u[1])
+			}
 			continue
 		}
 		units = append(units, u)

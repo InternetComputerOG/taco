@@ -1,6 +1,6 @@
 package main
 
-// The automatic review and refresh (public G.5). A trigger, the header's
+// The automatic review and refresh. A trigger, the header's
 // due=, makes taco wait start a review architect at zero unit lines. While it
 // reviews it has an inventory line, `review <prefix>-architect-r<n> …`, which
 // every reader of the inventory takes for a live unit of this checkout: no
@@ -8,7 +8,8 @@ package main
 // architect ends its review by `taco spawn refresh executive <doc>`, which
 // rewrites the header; the old executive's wait then only watches, until the
 // new executive's first wait takes the lock over. The header keys: cleared=
-// (units recorded since the executive's start), due= (count, phase or asked),
+// (units recorded since the executive's start), due= (count, phase, asked or
+// context),
 // reviews= (this refresh's review starts), takeover= (the old executive's
 // sid, until the new one's first wait), reviewed= (the <sid>,<pane> of the
 // architect whose review ended).
@@ -60,35 +61,75 @@ func refreshUnits(root string) int {
 	return 20
 }
 
+// refreshContext is project.json's refresh_context: the executive's context,
+// in tokens, that brings a review (absent is 200000, 0 never).
+func refreshContext(root string) int64 {
+	if v, ok := readObj(filepath.Join(root, projectJSON))["refresh_context"].(float64); ok {
+		return int64(v)
+	}
+	return 200000
+}
+
+// contextDue marks the review due by context when nothing else has and the
+// executive's last ctx is at refresh_context or past it.
+func contextDue(e *env, root string, hd map[string]string) {
+	sid, c := headerSid(hd), refreshContext(root)
+	if hd["due"] != "" || sid == "" || c <= 0 || unitCtx(e, []string{"", "", "", sid, root}) < c {
+		return
+	}
+	setHeader(root, "due", "context")
+	hd["due"] = "context"
+}
+
 // clearedUnit counts a recorded unit of phase in the header and marks what it
 // makes due: a `Refresh:` phase it leaves no unit of, or the count, unless
 // five or fewer units of the phase are left, which then run first (the count
-// is read again at each record). d is the doc before the tick.
-func clearedUnit(root string, d *planDoc, unit, phase string) {
+// is read again at each record). d is the doc before the tick. rec
+// (<unit>@<at>) names the record: cleared=, due= and rec= are one header
+// edit, skipped when rec= already names it, so a record's retry counts once.
+func clearedUnit(root string, d *planDoc, unit, phase, rec string) {
 	left := 0
 	for _, b := range d.blocks {
 		if b.phase == phase && b.unit() && !b.ticked && b.id != unit {
 			left++
 		}
 	}
-	hd, _ := header(root)
-	n, _ := strconv.Atoi(hd["cleared"])
-	setHeader(root, "cleared", strconv.Itoa(n+1))
 	max := refreshUnits(root)
-	switch {
-	case d.refresh[phase] && left == 0:
-		setHeader(root, "due", "phase")
-	case hd["due"] == "" && max > 0 && n+1 >= max && (left == 0 || left > 5):
-		setHeader(root, "due", "count")
-	}
+	editInv(root, func(b string) (string, bool) {
+		h, rest, _ := strings.Cut(b, "\n")
+		w := strings.Fields(h)
+		hv := func(k string) string {
+			for _, x := range w {
+				if v, ok := strings.CutPrefix(x, k+"="); ok {
+					return v
+				}
+			}
+			return ""
+		}
+		if !strings.HasPrefix(h, "# executive ") || hv("rec") == rec {
+			return "", false
+		}
+		n, _ := strconv.Atoi(hv("cleared"))
+		due := hv("due")
+		w = headerSet(w, "cleared", strconv.Itoa(n+1))
+		switch {
+		case d.refresh[phase] && left == 0:
+			w = headerSet(w, "due", "phase")
+		case due == "" && max > 0 && n+1 >= max && (left == 0 || left > 5):
+			w = headerSet(w, "due", "count")
+		}
+		w = headerSet(w, "rec", rec)
+		return strings.Join(w, " ") + "\n" + rest, true
+	})
 }
 
 // reviewDue is why a review is due ("" when none is): the header's due=,
 // while a unit of doc is left to spawn, a loop line stands, or (a
-// conductor's, F107, F112) doc is the ledger and a build order row is
-// planned. A count due is dropped by refresh_units 0.
+// conductor's) doc is the ledger and a build order row is
+// planned. A count due is dropped by refresh_units 0, a context due by
+// refresh_context 0.
 func reviewDue(root, doc string, hd map[string]string, pending []string) string {
-	if hd["due"] == "" || hd["due"] == "count" && refreshUnits(root) <= 0 {
+	if hd["due"] == "" || hd["due"] == "count" && refreshUnits(root) <= 0 || hd["due"] == "context" && refreshContext(root) <= 0 {
 		return ""
 	}
 	if len(loopLines(root)) > 0 {
@@ -138,12 +179,17 @@ func startReview(e, re *env, root string, hd map[string]string) (int, bool) {
 		fmt.Fprintln(e.stdout, "ERROR refresh: the review failed to start twice: "+act+" (the fresh executive, with no review; it writes the step-log line), then end your turn")
 		return exitFail, true
 	}
+	if b, _ := os.ReadFile(filepath.Join(root, ".claude", "skills", "architect", "SKILL.md")); !bytes.Contains(b, []byte("review-and-refresh")) {
+		setHeader(root, "due", "") // said once
+		fmt.Fprintln(e.stdout, "OK refresh skipped: .claude/skills/architect/SKILL.md has no review-and-refresh mode (taco update installs it); the run goes on unreviewed")
+		return 0, false
+	}
 	var buf bytes.Buffer
 	se := *re
 	se.stdout, se.stderr = &buf, &buf
 	if spawnReview(&se, root, e.getenv("HERDR_WORKSPACE_ID"), hd["doc"]) != exitOK {
 		if strings.Contains(buf.String(), errHeld) {
-			return 0, false // R.5: a merge hold taken since this pass read none
+			return 0, false // a merge hold taken since this pass read none
 		}
 		if h, _ := header(root); h["reviews"] == hd["reviews"] { // refused before its count: still a failed start
 			setHeader(root, "reviews", strconv.Itoa(int(mustInt(hd["reviews"]))+1))
@@ -228,7 +274,7 @@ func spawnReview(e *env, root, ws, doc string) int {
 	for _, f := range []string{scratchOf(root, "event", reviewID), scratchOf(root, "last", reviewID), scratchOf(root, "yaml", reviewID), askMark(root, reviewID)} {
 		os.Remove(f)
 	}
-	if err := line("-", now()); err != nil { // F83: before the start, so no reader sees the checkout idle
+	if err := line("-", now()); err != nil { // before the start, so no reader sees the checkout idle
 		return refuse(e, "line", err.Error())
 	}
 	setHeader(root, "reviews", strconv.Itoa(n+1))
@@ -239,6 +285,9 @@ func spawnReview(e *env, root, ws, doc string) int {
 		why += closeFailed(e, root, p)
 		if agentStatus(e, name) == "gone" {
 			dropUnitLine(root, reviewID)
+			if h, _ := header(root); h["due"] == "" { // one opened by hand holds spawns as a wait-started one does
+				setHeader(root, "due", "asked")
+			}
 		} else {
 			line(p, now()) // a pane left open is watched, never a second start beside it
 		}
@@ -267,7 +316,11 @@ func closeReview(e *env, root string, u []string) string {
 		return "agent-get " + u[1] + ": " + raw
 	}
 	pane := gotAgent(raw).Pane
-	if gotAgent(raw).Status == "working" && u[6] != "STUCK" && u[6] != "stall" {
+	// herdr reads a pane working under a dialog while a background agent runs,
+	// so one its log still holds at a dialog (no act past it) is at rest.
+	cur := mustInt(u[9])
+	atDialog := u[6] == "DIALOG" && !slices.ContainsFunc(readLog(logPath(e, u[4], u[3])), func(r logRec) bool { return r.end > cur && r.acts() })
+	if gotAgent(raw).Status == "working" && u[6] != "STUCK" && u[6] != "stall" && !atDialog {
 		return u[1] + " is working: taco wait watches it"
 	}
 	os.WriteFile(filepath.Join(root, "work", "scratch", "last-"+u[1]+".txt"), []byte(lastMessage(e, u[3], pane)), 0o644)
@@ -307,8 +360,10 @@ func watchReview(e *env, root string, u []string, now time.Time) (int, bool) {
 		if !keepReview(root, u) {
 			return 0, false
 		}
-		fmt.Fprintf(e.stdout, "REFRESH %s pane=%s (%s): this architect reviews the run and hands it to a fresh executive: act on nothing (no write, commit, spawn or close), answer what it asks in plain text, run taco wait again, which only watches the review, and end your turn\n", u[1], u[2], or(hd["due"]))
-		return exitOK, true
+		// no turn of the executive's for a re-arm; the wait goes on
+		// watching the review, and its asks reach the executive by prompt.
+		fmt.Fprintf(e.stdout, "OK refresh %s pane=%s (%s): this architect reviews the run and hands it to a fresh executive; the wait watches it: act on nothing (no write, commit, spawn or close), answer what it asks in plain text\n", u[1], u[2], or(hd["due"]))
+		return 0, false
 	}
 	l := readUnit(e, root, u, now)
 	if l.clear { // a review ends by its hand-off alone
@@ -329,7 +384,7 @@ func watchReview(e *env, root string, u []string, now time.Time) (int, bool) {
 	}
 	ef := scratchOf(root, "event", reviewID)
 	if l.event == "" {
-		if b, err := os.ReadFile(ef); err == nil && standing(e, u, l.phase) && !bgQuiet(e, u, l.phase, ef, now) {
+		if b, err := os.ReadFile(ef); err == nil && standing(e, u, l.phase) {
 			fmt.Fprint(e.stdout, string(b))
 			t := time.Now()
 			os.Chtimes(ef, t, t)
@@ -342,7 +397,7 @@ func watchReview(e *env, root string, u []string, now time.Time) (int, bool) {
 	switch {
 	case strings.HasPrefix(l.event, "RESUMED "):
 		out += fmt.Sprintf(`herdr agent prompt %s "Your usage limit has reset: continue the review.", then taco wait`, u[1])
-	case l.ask != 0: // it may be an approved call that runs long: no failure
+	case strings.HasPrefix(l.event, "DIALOG "): // a dialog to answer, or an approved call that runs long: no failure
 		out += fmt.Sprintf("herdr agent read %s --source visible --lines 60, answer a dialog there by units.md §1, then taco wait", u[1])
 	case n < reviewMax:
 		out += "the review failed: taco spawn refresh architect " + hd["doc"] + " (it closes this one and starts the review once more), then taco wait"
@@ -440,7 +495,7 @@ func watchTakeover(e *env, root, mine string, hd map[string]string, since, now t
 	case st == "gone":
 		return "GONE " + hd["name"] + " before its first taco wait" + again, true
 	case st == "blocked":
-		return fmt.Sprintf("DIALOG %s herdr: herdr agent read %s --source visible --lines 60, answer it by units.md §1, then taco wait", hd["name"], hd["name"]), true
+		return fmt.Sprintf("DIALOG %s herdr: herdr agent read %s --source visible --lines 60; %s", hd["name"], hd["name"], dialogKeys(hd["name"])), true
 	case st == "idle" || st == "done":
 		return fmt.Sprintf(`IDLE %s before its first taco wait: herdr agent prompt %s "taco wait %s", then taco wait`, hd["name"], hd["name"], hd["doc"]), true
 	case terr == nil && ago(now, t) >= stuckAge:
@@ -452,13 +507,13 @@ func watchTakeover(e *env, root, mine string, hd map[string]string, since, now t
 // reviewer reports this session (its pane, or sid when known) as root's
 // review architect: open while its line stands, ended once its review ended.
 func reviewer(e *env, root, sid string) (open, ended bool) {
-	if root = coordRoot(e, root); root == "" {
-		return false, false
-	}
-	pane := e.getenv("HERDR_PANE_ID")
 	if sid == "" {
 		sid = e.getenv("CLAUDE_CODE_SESSION_ID")
 	}
+	if root = coordRoot(e, root, sid); root == "" {
+		return false, false
+	}
+	pane := e.getenv("HERDR_PANE_ID")
 	is := func(s, p string) bool { return sid != "" && s == sid || pane != "" && p == pane }
 	if u := reviewLine(root); u != nil && is(u[3], u[2]) {
 		return true, false
@@ -473,7 +528,7 @@ func reviewer(e *env, root, sid string) (open, ended bool) {
 // loop's branch, the ledger; scratch is writable and never committed.
 func reviewRefusal(e *env, root, sid, p string, commit bool) string {
 	open, ended := reviewer(e, root, sid)
-	c := realpathM(coordRoot(e, root))
+	c := realpathM(coordRoot(e, root, sid, e.getenv("CLAUDE_CODE_SESSION_ID")))
 	switch {
 	case ended:
 		return "This review ended with its hand-off: the new executive acts, and this session writes and commits nothing more. End your turn."
@@ -498,22 +553,31 @@ func headerSid(hd map[string]string) string {
 	return hd["sid"]
 }
 
-// unwatched reports the executive's Stop while a review is open, or while it
-// watches the new executive's start, with no wait live: nothing would see the
-// review fail. A wait just started in the background takes the lock a moment
-// later.
-func unwatched(root, sid string) bool {
+// unwatched is the stop gate's reason to block the executive's Stop with no
+// wait live, "" for none: while a review is open or it watches the new
+// executive's start, nothing would see the review fail; while a unit, loop or
+// hold line stands, nothing would see it move. A wait just started
+// in the background takes the lock a moment later.
+func unwatched(root, sid string) string {
 	hd, _ := header(root)
-	if !(hd["sid"] == sid && reviewLine(root) != nil || hd["takeover"] == sid && sid != "") {
-		return false
+	why := ""
+	switch {
+	case sid == "":
+	case hd["sid"] == sid && reviewLine(root) != nil || hd["takeover"] == sid:
+		why = "This run is being refreshed and no taco wait is live, so nothing would see it fail."
+	case hd["sid"] == sid && liveHere(root):
+		why = "A unit, loop or hold line stands in the inventory and no taco wait is live, so nothing would see it move."
+	}
+	if why == "" {
+		return ""
 	}
 	for i := 0; i < 20; i++ {
 		if waitPid(root) != "" {
-			return false
+			return ""
 		}
 		time.Sleep(unwatchedPoll)
 	}
-	return true
+	return why + " Run taco wait in the background (it only watches), then end your turn; if its last call printed an event, do that event's act first."
 }
 
 var unwatchedPoll = 150 * time.Millisecond

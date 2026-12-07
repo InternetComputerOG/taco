@@ -40,13 +40,13 @@ need a new prompt because it changed category.
 A plan file only in plan mode, its first line `Step: <unit>`. It lists every
 file under `Writes:`, quotes the step's `Done:` line, names the tests to add,
 the invariants `CLAUDE.md` lists that the diff touches, and what is out of
-scope. In auto mode, plan in your head and build.
+scope. Send ExitPlanMode alone, after the plan Write's result: in one batch
+with it, the dialog carries the previous plan. In auto mode, plan in your
+head and build.
 
 ## 5. Build
 
-The smallest diff that does the step. A saved tool result (`…/tool-results/…`)
-is read with the Read tool, by offset and limit, never by `cp`, `cat` or
-`sed`: through a symlinked config directory a shell read of it prompts. `taco verify` after each
+The smallest diff that does the step. `taco verify` after each
 meaningful change; `references/stage-failures.md` says whose a failure is. A
 file outside `Writes:` that the fix needs is a widening: make it and list it
 under `resolved:`. A tool the step cannot do without is
@@ -75,9 +75,17 @@ Any other unit runs no reviewer, but one its own procedure names; its board and 
 
 - `taco commit -m "<PREFIX> <unit>: …" <path>…`: your files by name, the
   full board on that commit (never weakened; SKIP stays SKIP), and the push
-  only when green. A commit in a child is `env -C <child> taco commit …`,
-  so it is boarded and pushed there too: no exit check reads a child. A
-  refused commit is not retried: report the file list.
+  only when green, and at a review point only after the review (§6): a
+  commit before the verifier has run is boarded and held (`not pushed`), and
+  your next `taco commit` after the review pushes it. Your root is your
+  `Session:` directory, a child or not: your commits there take the run's
+  prefix, and your exit and Stop gate read them there. A commit in another
+  repo your `Writes:` names is `env -C <repo> taco commit -m "<its children
+  name> <unit>: …"`, boarded and pushed there; where nothing boards that
+  repo, `taco commit` refuses with nothing done, and the route is `git -C
+  <repo> commit`, then `git -C <repo> push`. No exit check reads that repo:
+  your YAML names its commit. A refused commit is not retried: report the
+  file list.
   Nothing ticks the doc but `taco record`, from your YAML.
 - Your Stop runs the exit checks on a GREEN YAML: a FAIL line it hands back
   is yours to fix, then the YAML again.

@@ -1,0 +1,2 @@
+taco status, 2026-12-01T18:36Z (16 h after the Stop in V135.jsonl, no wait run since):
+N.1 c-proj-a-n-1 pane=w45:p9 age=16h0m0s last=work

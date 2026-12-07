@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -513,6 +514,88 @@ func TestUpdateNoChange(t *testing.T) {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	absent(t, p, updateLog)
+}
+
+// V184: update rewrites an install's sessions mode default to auto, and says so.
+func TestUpdateModeDefault(t *testing.T) {
+	gitEnv(t)
+	setRev(t, pin)
+	p := repo(t, filepath.Join(t.TempDir(), "md"), "main")
+	if code, out, _ := tacoInit(t, p); code != exitOK {
+		t.Fatalf("install: %d %q", code, out)
+	}
+	pjp := filepath.Join(p, projectJSON)
+	write(t, pjp, strings.Replace(read(t, pjp), `"mode": "auto",
+      "use": "a unit whose step runs the Deploy line"`, `"mode": "default",
+      "use": "a unit whose step runs the Deploy line"`, 1), 0o644)
+	if !strings.Contains(read(t, pjp), `"mode": "default"`) {
+		t.Fatalf("fixture: no default mode in %s", read(t, pjp))
+	}
+	commitAll(t, p)
+	treeStub(t, pin, pin, snapTree(t, p), filepath.Join(t.TempDir(), "log"))
+	code, out := tacoUpdate(t, p)
+	if code != exitOK || !hasLine(out, "WARN init: sessions.deploy.mode was default; set to auto (a unit asks the developer by taco stop needs-human)") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	if m := readJSON(t, pjp)["sessions"].(map[string]any)["deploy"].(map[string]any)["mode"]; m != "auto" {
+		t.Fatalf("deploy mode %v", m)
+	}
+}
+
+// D2 and A1: an install made while the payload bound guard-shell and
+// guard-writes, and whose project.json sets the four keys only they read, is
+// updated: both bindings and the four keys go, every other key stays as it
+// was, and the update says what went.
+func TestUpdateGuardsGone(t *testing.T) {
+	gitEnv(t)
+	setRev(t, pin)
+	p := repo(t, filepath.Join(t.TempDir(), "gg"), "main")
+	if code, out, _ := tacoInit(t, p); code != exitOK {
+		t.Fatalf("install: %d %q", code, out)
+	}
+	guards := []any{
+		map[string]any{"matcher": "Bash", "hooks": []any{map[string]any{"type": "command", "command": "taco hook guard-shell || exit 2"}}},
+		map[string]any{"matcher": "Edit|MultiEdit|Write|NotebookEdit", "hooks": []any{map[string]any{"type": "command", "command": "taco hook guard-writes || exit 2"}}},
+	}
+	sp := filepath.Join(p, settingsPath)
+	s := readJSON(t, sp)
+	hooks := s["hooks"].(map[string]any)
+	pre, _ := hooks["PreToolUse"].([]any)
+	hooks["PreToolUse"] = append(pre, guards...)
+	b, _ := json.MarshalIndent(s, "", "  ")
+	write(t, sp, string(b)+"\n", 0o644)
+	mh := manifestOf(t, p)["hooks"].(map[string]any)
+	mpre, _ := mh["PreToolUse"].([]any)
+	mh["PreToolUse"] = append(mpre, guards...)
+	setManifest(t, p, nil, map[string]any{"hooks": mh})
+	pjp := filepath.Join(p, projectJSON)
+	pj := readJSON(t, pjp)
+	pj["secret_loads"] = []any{"(npx )?wrangler secret bulk [A-Za-z0-9_./-]+"}
+	pj["secret_hints"] = []any{"load it by npm run dev"}
+	pj["secret_keep"] = map[string]any{"data": "the local database"}
+	pj["generated"] = map[string]any{"src/gen/*": "npm run gen"}
+	pj["children"] = map[string]any{"web": "../web"}
+	b, _ = json.MarshalIndent(pj, "", "  ")
+	write(t, pjp, string(b)+"\n", 0o644)
+	commitAll(t, p)
+	treeStub(t, pin, pin, snapTree(t, p), filepath.Join(t.TempDir(), "log"))
+	code, out := tacoUpdate(t, p)
+	if code != exitOK || !hasLine(out, "WARN init: removed secret_loads, secret_hints, secret_keep, generated from .claude/project.json; only the deleted guards read them") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	if raw := read(t, sp); strings.Contains(raw, "guard-shell") || strings.Contains(raw, "guard-writes") {
+		t.Errorf("a guard binding survived the update:\n%s", raw)
+	}
+	got := readJSON(t, pjp)
+	for _, k := range []string{"secret_loads", "secret_hints", "secret_keep", "generated"} {
+		delete(pj, k)
+	}
+	if !reflect.DeepEqual(got, pj) {
+		t.Errorf("project.json after the update:\n%v\nwant\n%v", got, pj)
+	}
+	if code, out, _ := call(t, p, "check"); code != exitOK {
+		t.Errorf("check after the update: %d %q", code, out)
+	}
 }
 
 // The refusals, each before any write.

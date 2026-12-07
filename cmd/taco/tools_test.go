@@ -53,7 +53,7 @@ func toolsFixture(t *testing.T, line, agent string) (s, sf, cl string) {
 	}
 	cl = stubClaude(t, toolsMCP, toolsPlugins)
 	sf = spawnFixture(t, t.TempDir(), "spawnfix", "")
-	doc := "# T\n\nCommit prefix: TT\n\n### Phase 1\n\n#### C.1 First (review point)\nTier: common\n" + line + "Writes: a.md\nDone: x.\n- [ ] `evidence:`\n\n## Step log\n"
+	doc := "# T\nsigned-off: 2026-12-01\n\nCommit prefix: TT\n\n### Phase 1\n\n#### C.1 First (review point)\nTier: common\n" + line + "Writes: a.md\nDone: x.\n- [ ] `evidence:`\n\n## Step log\n"
 	write(t, filepath.Join(sf, "work", "plans", "t.md"), doc, 0o644)
 	if agent != "" {
 		write(t, filepath.Join(sf, ".claude", "agents", "web.md"), "---\nname: web\n"+agent+"---\ntools: mcp__uhttp__body\n", 0o644)
@@ -168,7 +168,7 @@ func TestToolsLine(t *testing.T) {
 	// End deletes both runtime files.
 	f := next(a, "--mcp-config")
 	write(t, filepath.Join(sf, "work", "scratch", "x"), "", 0o644)
-	dropSettings(&env{getenv: os.Getenv}, sf, "t-c-1")
+	dropSettings(&env{getenv: os.Getenv}, sf, "t-c-1", "")
 	if exists(f) {
 		t.Errorf("%s outlives its session", f)
 	}
@@ -387,7 +387,7 @@ const (
 
 // A session starts on the account a new session starts on, and the OK line,
 // the config it loads and the settings it is told are that account's, whatever
-// account the session that runs taco is on (F89).
+// account the session that runs taco is on.
 func TestToolsAccount(t *testing.T) {
 	s, sf, cl, backup := accounts(t)
 	t.Setenv("__MISE_ACTIVE_WRAPPERS", `["claude"]`)
@@ -463,6 +463,29 @@ func TestToolsAccountSwitch(t *testing.T) {
 	}
 }
 
+// A unit's line keeps the account its session starts on, in its baseline
+// file's name: the line stays ten fields, and a restart on another account
+// keeps its baseline under the new name.
+func TestToolsAccountKept(t *testing.T) {
+	s, sf, cl, backup := accounts(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", backup)
+	t.Setenv(accountPin, backup)
+	write(t, filepath.Join(cl, "active"), backup, 0o644)
+	a, _, _, out := started(t, s, sf)
+	l := unitLine(sf, "C.1")
+	if len(l) != 10 || l[8] != "work/scratch/baseline-C.1-on-backup.txt" || !strings.Contains(out, " baseline=work/scratch/baseline-C.1-on-backup.txt") || !exists(filepath.Join(sf, l[8])) {
+		t.Fatalf("on backup: %q %q", l, out)
+	}
+	write(t, filepath.Join(sf, l[8]), "pre.txt\n", 0o644)
+	write(t, filepath.Join(cl, "active"), "", 0o644)
+	reset(t, s, "t-c-1")
+	started(t, s, sf, "--resume", next(a, "--session-id"))
+	l = unitLine(sf, "C.1")
+	if b, _ := os.ReadFile(filepath.Join(sf, "work", "scratch", "baseline-C.1-on-.claude.txt")); len(l) != 10 || l[8] != "work/scratch/baseline-C.1-on-.claude.txt" || string(b) != "pre.txt\n" {
+		t.Errorf("resumed on main: %q, baseline %q", l, b)
+	}
+}
+
 // With no pin in the environment no launcher is asked, and the tab's arguments
 // and the listings' environment are what they were.
 func TestToolsNoLauncher(t *testing.T) {
@@ -470,15 +493,21 @@ func TestToolsNoLauncher(t *testing.T) {
 	for _, conf := range []string{"", backup} {
 		reset(t, s, "t-c-1")
 		t.Setenv("CLAUDE_CONFIG_DIR", conf)
-		started(t, s, sf)
+		a, _, _, _ := started(t, s, sf)
 		e := &env{getenv: os.Getenv}
 		want := []string{"tab", "create", "--workspace", "w1", "--cwd", sf, "--label", "t-c-1", "--no-focus"}
 		if conf != "" {
 			want = append(want, "--env", "CLAUDE_CONFIG_DIR="+conf)
 		}
-		want = append(want, "--env", "TACO_ROOT="+sf, "--env", "CLAUDE_CODE_TMPDIR="+sessionTmp(e))
+		want = append(want, "--env", "TACO_ROOT="+sf)
+		for _, kv := range tmpEnv(e, next(a, "--session-id")) {
+			want = append(want, "--env", kv)
+		}
 		if got := lines(strings.TrimSpace(readFileT(t, filepath.Join(s, "tab.args")))); !reflect.DeepEqual(got, want) {
 			t.Errorf("tab\n got %q\nwant %q", got, want)
+		}
+		if l := unitLine(sf, "C.1"); len(l) != 10 || l[8] != "work/scratch/baseline-C.1.txt" {
+			t.Errorf("the line as it always was: %q", l)
 		}
 		for _, n := range []string{"mcp", "plugin"} {
 			got := readFileT(t, filepath.Join(cl, "env-"+n))

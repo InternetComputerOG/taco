@@ -1,6 +1,6 @@
 package main
 
-// taco tools (REFERENCE.md Run; D.2 of the public run): the MCP servers and
+// taco tools (REFERENCE.md Run): the MCP servers and
 // plugins a session loads because its work declares them. What is installed is
 // what Claude Code itself lists; taco keeps no list. A session that declares
 // nothing starts as before: none of this runs.
@@ -112,7 +112,7 @@ func match(ts []tool, want string) []int {
 // ~/.claude.
 const accountPin = "OMARCHY_AGENT_CLAUDE_HOME"
 
-// newSession is the Claude account a new session starts on (F89): pass is the
+// newSession is the Claude account a new session starts on: pass is the
 // CLAUDE_CONFIG_DIR its tab is given, and conf the one it has once it runs, ""
 // for ~/.claude. Both are the user's own setting, but an account the launcher
 // chose for this session is none: it is not passed on, and conf is the account
@@ -134,6 +134,54 @@ func newSession(e *env) (pass, conf string) {
 func newConf(e *env) string {
 	_, conf := newSession(e)
 	return conf
+}
+
+// activeAccount is the account a new session starts on, by its folder's name
+// (.claude for ~/.claude), where a launcher picks it; "" where none does (no
+// pin, or a CLAUDE_CONFIG_DIR of the user's own), and nothing is asked.
+func activeAccount(e *env) string {
+	if _, ok := os.LookupEnv(accountPin); !ok {
+		return ""
+	}
+	if pass, conf := newSession(e); pass == "" {
+		return accountOf(conf)
+	}
+	return ""
+}
+
+// ownAccount is the account this process's session runs on, as the launcher
+// marked it; "" with no pin or a CLAUDE_CONFIG_DIR of the user's own.
+func ownAccount(e *env) string {
+	pin, ok := os.LookupEnv(accountPin)
+	if conf := e.getenv("CLAUDE_CONFIG_DIR"); !ok || conf != "" && conf != pin {
+		return ""
+	}
+	return accountOf(pin)
+}
+
+// accountMoved is the active account when it is not held, the account a
+// session runs on or a hold was met on: false where either is unknown.
+func accountMoved(e *env, held string) (string, bool) {
+	if held == "" {
+		return "", false
+	}
+	a := activeAccount(e)
+	return a, a != "" && a != held
+}
+
+var accountWord = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// accountOf is the name of the account in folder conf (.claude for "", the
+// user's ~/.claude); "" when that name is not one word of a file name.
+func accountOf(conf string) string {
+	n := ".claude"
+	if conf != "" {
+		n = filepath.Base(conf)
+	}
+	if !accountWord.MatchString(n) || n == "." || n == ".." {
+		return ""
+	}
+	return n
 }
 
 // accountEnv is this process's environment on the account in conf. With a pin
@@ -511,10 +559,7 @@ func toolsWarn(e *env, root string, d *planDoc) {
 		if !b.unit() || b.ticked {
 			continue
 		}
-		c := root
-		if k := childOnly(root, b); k != "" {
-			c = k
-		}
+		c := unitRoot(root, b)
 		derived := derivedTools(c)
 		if len(derived) == 0 && len(b.tools) == 0 {
 			continue

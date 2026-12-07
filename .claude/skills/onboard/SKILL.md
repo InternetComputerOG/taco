@@ -25,8 +25,7 @@ One line per step as you finish it, in `references/steps.md`'s order:
 question as asked, the kind of answer it offers (its closing parenthesis
 in `references/steps.md`, such as `(keep / a prefix)`), then `→` and the
 answer. A U step the user skips is `<O-id> done (skipped)`. Never write a secret, a token or a settings value the
-user typed into the log, nor a secret file's name (`→ a file name`): once
-it is denied, the shell guard refuses a command naming it. Write the log
+user typed into the log, nor a secret file's name (`→ a file name`). Write the log
 with the Write and Edit tools, not the shell.
 
 ## 2. The steps
@@ -42,7 +41,7 @@ Take the steps of `references/steps.md` in its order, each by its mark:
   and print the action again. Log it.
 
 A step whose check already holds is logged `done` without a word to the
-user. One bare command per shell call, as `CLAUDE.md`'s rules say. A check
+user. A check
 that fails twice for a reason you cannot fix: log the step `open`, tell the
 user what failed in one line, and ask whether to go on or stop.
 

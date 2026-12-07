@@ -9,16 +9,15 @@ import (
 	"testing"
 )
 
-// The check-harness cases of ../harness-parent work/research/cliboard-port.md
-// §1 (E92, E93, E94's check half, E97), each named by its suite line.
+// The check-harness cases ported from check-harness.sh, each named by its suite line.
 
 const fixtureSessions = `{
  "executive": {"model": "m", "effort": "high", "mode": "auto", "use": "runs"},
  "architect": {"model": "m", "effort": "high", "mode": "plan", "use": "drafts"},
  "smartest": {"model": "m", "effort": "max", "mode": "auto", "use": "hard"},
  "smarter": {"model": "m", "effort": "high", "mode": "auto", "use": "harder"},
- "common": {"model": "m", "effort": "medium", "mode": "auto", "use": "most"},
- "quick": {"model": "m", "effort": "low", "mode": "auto", "use": "small"}}`
+ "common": {"headless": false, "model": "m", "effort": "medium", "mode": "auto", "use": "most"},
+ "quick": {"headless": false, "model": "m", "effort": "low", "mode": "auto", "use": "small"}}`
 
 // checkFixture is a green harness tree in a fresh git repo (D12).
 func checkFixture(t *testing.T) string {
@@ -45,10 +44,11 @@ func checkFixture(t *testing.T) string {
 		".claude/skills/implement/SKILL.md":        "---\nname: implement\ndescription: one unit\n---\nbody\n",
 		".claude/skills/executive/SKILL.md":        "---\nname: executive\ndescription: runs\ndisable-model-invocation: true\n---\nbody\n",
 		".claude/skills/executive/references/r.md": "ref\n",
+		".claude/skills/architect/SKILL.md":        "---\nname: architect\ndescription: plans\ndisable-model-invocation: true\n---\n`review-and-refresh <doc> --old <name>`\n",
 		".claude/agents/verifier.md":               "---\nname: verifier\ndescription: checks\nmodel: inherit\ntools: Read, Grep\n---\nbody\n",
 		".claude/output-styles/concise.md":         "---\nname: Concise\n---\nbe short\n",
 		".claude/settings.json": `{"autoMemoryEnabled": false, "enableAllProjectMcpServers": false,
- "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "taco hook guard-shell || exit 2"}]}, {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "taco hook guard-writes || exit 2"}]}],
+ "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}],
   "Stop": [{"hooks": [{"type": "command", "command": "taco hook stop-gate", "timeout": 120}]}]},
  "permissions": {"allow": ["Bash(taco:*)"], "deny": []}}`,
 		projectJSON: `{"prefix": "t", "stages": [{"name": "test", "run": "go test ./..."}], "own_key": 1, "sessions": ` + fixtureSessions + `}`,
@@ -130,7 +130,7 @@ func TestCheckGreen(t *testing.T) {
 	}
 	log, err := os.ReadFile(filepath.Join(root, "work", "scratch", "check.log"))
 	if err != nil || !strings.Contains(string(log), "caps always-on=4/240 rules=0/7 agents=1") {
-		t.Fatalf("955 the caps summary goes to the log (E77): %q %v", log, err)
+		t.Fatalf("955 the caps summary goes to the log: %q %v", log, err)
 	}
 }
 
@@ -155,44 +155,44 @@ func TestCheckCases(t *testing.T) {
 		{"956 a Read deny whose file is not ignored", settingsSet("permissions", `{"allow": ["Bash(taco:*)"], "deny": ["Read(.env)"]}`), ".env is not ignored"},
 		{"958 autoMemoryEnabled turned on", settingsSet("autoMemoryEnabled", "true"), "`autoMemoryEnabled` is true"},
 		{"960 permissions.allow emptied", settingsSet("permissions", `{"allow": [], "deny": []}`), "does not permit `taco`"},
-		{"966 a guard binding without || exit 2", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell"}]}]}`), "does not end `|| exit 2`"},
-		{"968 a hook event outside the harness set (E62: FileChanged is unbound)", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2"}]}], "FileChanged": [{"hooks": [{"command": "taco hook log", "async": true}]}]}`), "hook event `FileChanged`"},
-		{"968b an unknown event name", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2"}]}], "NoSuchEvent": [{"hooks": [{"command": "taco hook log", "async": true}]}]}`), "hook event `NoSuchEvent`"},
-		{"G.1 an async log binding on PreToolUse and every bound event is green", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2"}, {"command": "taco hook guard-writes || exit 2"}, {"type": "command", "command": "taco hook log", "async": true}]}],
+		{"D3 a retired guard-shell binding fails, naming its fix", settingsSet("hooks", `{"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "taco hook guard-shell || exit 2"}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`),
+			"`PreToolUse` binds `taco hook guard-shell || exit 2`; that guard is retired: taco update removes it"},
+		{"D3 a retired guard-writes binding fails, naming its fix", settingsSet("hooks", `{"PreToolUse": [{"matcher": "Edit|MultiEdit|Write|NotebookEdit", "hooks": [{"type": "command", "command": "taco hook guard-writes || exit 2"}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`),
+			"`PreToolUse` binds `taco hook guard-writes || exit 2`; that guard is retired: taco update removes it"},
+		{"968 a hook event outside the harness set (FileChanged is unbound)", settingsSet("hooks", `{"FileChanged": [{"hooks": [{"command": "taco hook log", "async": true}]}]}`), "hook event `FileChanged`"},
+		{"968b an unknown event name", settingsSet("hooks", `{"NoSuchEvent": [{"hooks": [{"command": "taco hook log", "async": true}]}]}`), "hook event `NoSuchEvent`"},
+		{"G.1 an async log binding on PreToolUse and every bound event is green", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}],
  "SessionStart": [{"hooks": [{"command": "taco hook log", "async": true}, {"command": "taco hook baseline || exit 0"}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}, {"command": "taco hook log", "async": true}]}],
  "SessionEnd": [{"hooks": [{"command": "taco hook log", "async": true, "timeout": 10}]}], "WorktreeRemove": [{"hooks": [{"command": "taco hook log", "async": true}]}]}`), ""},
 		{"G.1 a sync log binding on PreToolUse still needs || exit 2", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook log"}]}]}`), "does not end `|| exit 2`"},
-		{"G.1 an async guard cannot block", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2", "async": true}]}]}`), "only `taco hook log` runs async"},
-		{"G.1 only baseline may end || exit 0", settingsSet("hooks", `{"Stop": [{"hooks": [{"command": "taco hook stop-gate || exit 0"}]}]}`), "only baseline may end `|| exit 0`"},
-		{"970 a binding naming a hook taco does not know (E61)", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook nosuch || exit 2"}]}]}`), "binds `taco hook nosuch || exit 2`"},
-		{"970b a binding the manifest records that is not taco hook (E61)", ownHooks(`{"PreToolUse": [{"hooks": [{"command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-shell.sh\" || exit 2"}]}]}`, true), "a binding is `taco hook <name>`"},
+		{"G.1 an async stop gate cannot block", settingsSet("hooks", `{"Stop": [{"hooks": [{"command": "taco hook stop-gate", "async": true}]}]}`), "only `taco hook log` runs async"},
+		{"G.1 only baseline may end || exit 0", settingsSet("hooks", `{"Stop": [{"hooks": [{"command": "taco hook stop-gate || exit 0"}]}]}`), "only baseline and permit may end `|| exit 0`"},
+		{"970 a binding naming a hook taco does not know", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook nosuch || exit 2"}]}]}`), "binds `taco hook nosuch || exit 2`"},
+		{"970b a binding the manifest records that is not taco hook", ownHooks(`{"PreToolUse": [{"hooks": [{"command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/own-shell.sh\" || exit 2"}]}]}`, true), "a binding is `taco hook <name>`"},
 		{"H.2 a project's three own bindings are the project's", func(t *testing.T, root string) {
-			for _, n := range []string{"adapt-hook", "deny-generated-writes", "guard-shell", "stop-sound"} {
+			for _, n := range []string{"adapt-hook", "deny-generated-writes", "own-shell", "stop-sound"} {
 				put(".cursor/hooks/"+n+".sh", "exit 0\n")(t, root)
 			}
 			ownHooks(`{"PreToolUse": [{"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/adapt-hook.sh\" \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/deny-generated-writes.sh\" --event PreToolUse || exit 2"}]},
-		  {"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/adapt-hook.sh\" \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/guard-shell.sh\" --event PreToolUse || exit 2"}]},
-		  {"hooks": [{"command": "taco hook guard-shell || exit 2"}, {"command": "taco hook guard-writes || exit 2"}]}],
+		  {"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/adapt-hook.sh\" \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/own-shell.sh\" --event PreToolUse || exit 2"}]},
+		  {"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}],
 		  "Stop": [{"hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/stop-sound.sh\""}, {"command": "taco hook stop-gate"}]}]}`, false)(t, root)
 		}, ""},
-		{"F5 an own binding to a missing script fails", ownHooks(`{"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-shell.sh\" || exit 2"}]},
-			  {"hooks": [{"command": "taco hook guard-shell || exit 2"}, {"command": "taco hook guard-writes || exit 2"}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`, false),
-			"`PreToolUse` binds `sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-shell.sh\" || exit 2`, but .claude/hooks/guard-shell.sh is absent: every matching call fails; remove the binding or restore the file"},
-		{"F5 an unbraced, unquoted own binding to a missing script fails", ownHooks(`{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2"}, {"command": "taco hook guard-writes || exit 2"}]}], "Stop": [{"hooks": [{"command": "sh $CLAUDE_PROJECT_DIR/hooks/stop.sh"}, {"command": "taco hook stop-gate"}]}]}`, false), "hooks/stop.sh is absent"},
-		{"F5 an own binding to a present script passes", func(t *testing.T, root string) {
-			ownHooks(`{"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-shell.sh\" || exit 2"}]},
-			  {"hooks": [{"command": "taco hook guard-shell || exit 2"}, {"command": "taco hook guard-writes || exit 2"}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`, false)(t, root)
-			put(".claude/hooks/guard-shell.sh", "exit 0\n")(t, root)
+		{"an own binding to a missing script fails", ownHooks(`{"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/own-shell.sh\" || exit 2"}]},
+			  {"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`, false),
+			"`PreToolUse` binds `sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/own-shell.sh\" || exit 2`, but .claude/hooks/own-shell.sh is absent: every matching call fails; remove the binding or restore the file"},
+		{"an unbraced, unquoted own binding to a missing script fails", ownHooks(`{"Stop": [{"hooks": [{"command": "sh $CLAUDE_PROJECT_DIR/hooks/stop.sh"}, {"command": "taco hook stop-gate"}]}]}`, false), "hooks/stop.sh is absent"},
+		{"an own binding to a present script passes", func(t *testing.T, root string) {
+			ownHooks(`{"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/own-shell.sh\" || exit 2"}]},
+			  {"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`, false)(t, root)
+			put(".claude/hooks/own-shell.sh", "exit 0\n")(t, root)
 		}, ""},
-		{"F98 guard-shell unbound fails", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-writes || exit 2"}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`), "`taco hook guard-shell` is not bound on PreToolUse; without it the harness's boundary is off; paste: under hooks.PreToolUse: {\"matcher\": \"Bash\""},
-		{"F98 guard-writes unbound fails", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2"}]}], "Stop": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`), "`taco hook guard-writes` is not bound on PreToolUse"},
-		{"F98 stop-gate unbound fails", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2"}, {"command": "taco hook guard-writes || exit 2"}]}]}`), "`taco hook stop-gate` is not bound on Stop"},
-		{"F98 stop-gate bound on the wrong event fails", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell || exit 2"}, {"command": "taco hook guard-writes || exit 2"}]}], "SessionStart": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`), "`taco hook stop-gate` is not bound on Stop"},
+		{"stop-gate unbound fails", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}]}`), "`taco hook stop-gate` is not bound on Stop"},
+		{"stop-gate bound on the wrong event fails", settingsSet("hooks", `{"PreToolUse": [{"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}], "SessionStart": [{"hooks": [{"command": "taco hook stop-gate"}]}]}`), "`taco hook stop-gate` is not bound on Stop"},
 		{"H.2 an own PreToolUse binding without || exit 2", ownHooks(`{"PreToolUse": [{"hooks": [{"command": "sh own-guard.sh"}]}]}`, false), "guard `sh own-guard.sh` does not end `|| exit 2`"},
 		{"H.2 an own binding on an event outside the set", ownHooks(`{"FileChanged": [{"hooks": [{"command": "sh own.sh"}]}]}`, false), "hook event `FileChanged`"},
 		{"H.2 a taco hook binding with a wrong name, unrecorded", ownHooks(`{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shel || exit 2"}]}]}`, false), "binds `taco hook guard-shel || exit 2`"},
-		{"H.2 a payload binding edited in place", ownHooks(`{"PreToolUse": [{"hooks": [{"command": "taco hook guard-shell --fast || exit 2"}]}]}`, false), "a binding is `taco hook <name>`"},
-		{"972 a static deny on a routed path", settingsSet("permissions", `{"allow": ["Bash(taco:*)"], "deny": ["Edit(node_modules/**)"]}`), "statically denied"},
+		{"H.2 a payload binding edited in place", ownHooks(`{"Stop": [{"hooks": [{"command": "taco hook stop-gate --fast"}]}]}`, false), "a binding is `taco hook <name>`"},
 		{"974 memory and MCP flags dropped", func(t *testing.T, root string) {
 			setJSON(t, root, settingsRel, "autoMemoryEnabled", "")
 			setJSON(t, root, settingsRel, "enableAllProjectMcpServers", "")
@@ -201,10 +201,10 @@ func TestCheckCases(t *testing.T) {
 		{"983 a SKILL.md body past 120 lines", put(".claude/skills/implement/SKILL.md", "---\nname: implement\ndescription: d\n---\n"+big), "SKILL.md body is 121 lines, hard cap 120"},
 		{"984 an output style past 60 lines", put(".claude/output-styles/concise.md", big), "output style is 121 lines, hard cap 60"},
 		{"985 a cited path that does not exist", put("CLAUDE.md", "<!-- harness:begin -->\n`docs/gone.md`\n<!-- harness:end -->\n"), "CLAUDE.md:2: cites `docs/gone.md`"},
-		{"985b E75: a missing path in a reference is a warn, not a finding", put(".claude/skills/executive/references/r.md", "`work/roadmap.md`\n"), ""},
-		{"985c E75: a missing path in harness-spec is a warn", put(".claude/harness-spec.md", "`work/roadmap.md`\n"), ""},
+		{"985b a missing path in a reference is a warn, not a finding", put(".claude/skills/executive/references/r.md", "`work/roadmap.md`\n"), ""},
+		{"985c a missing path in harness-spec is a warn", put(".claude/harness-spec.md", "`work/roadmap.md`\n"), ""},
 		{"985e A5: a rule citing the optional .claude/customizations.md is green without it", put(".claude/rules/harness.md", "---\npaths: .claude/**\n---\nLog it in `.claude/customizations.md`.\n"), ""},
-		{"985d E75: a missing path in an agent is a finding", put(".claude/agents/verifier.md", "---\nname: verifier\ndescription: d\nmodel: inherit\ntools: Read\n---\n`docs/gone.md`\n"), "cites `docs/gone.md`"},
+		{"985d a missing path in an agent is a finding", put(".claude/agents/verifier.md", "---\nname: verifier\ndescription: d\nmodel: inherit\ntools: Read\n---\n`docs/gone.md`\n"), "cites `docs/gone.md`"},
 		{"986 a procedure the harness does not ship", put(".claude/harness-spec.md", "run `/nosuch`\n"), "names `/nosuch`"},
 		{"988 a typed-prompt-only skill that lost disable-model-invocation", put(".claude/skills/executive/SKILL.md", "---\nname: executive\ndescription: d\n---\n"), "disable-model-invocation: true"},
 		{"B.2 the onboard skill without disable-model-invocation", put(".claude/skills/onboard/SKILL.md", "---\nname: onboard\ndescription: d\n---\n"), ".claude/skills/onboard/SKILL.md: is launched only by a typed prompt"},
@@ -226,45 +226,57 @@ func TestCheckCases(t *testing.T) {
 		{"1006 a stage declared twice", pjSet("stages", `[{"name": "a", "run": "x"}, {"name": "a", "run": "y"}]`), "stage name `a` is declared twice"},
 		{"1008 a stage named after a board stage", pjSet("stages", `[{"name": "harness", "run": "x"}]`), "stage name `harness` is reserved"},
 		{"1012 a stage whose fast is not a boolean", pjSet("stages", `[{"name": "a", "run": "x", "fast": "yes"}]`), "stage `a`: `fast` is yes"},
-		{"1014 a generated that is not an object of strings", pjSet("generated", `{"a": 1}`), "`generated` is"},
-		{"1016 a secret_loads that is not a list of one-line strings", pjSet("secret_loads", `["a\nb"]`), "`secret_loads` is"},
-		{"1018 a secret_hints that is not a list of one-line strings", pjSet("secret_hints", `"x"`), "`secret_hints` is"},
-		{"1020 a secret_keep path outside the root", pjSet("secret_keep", `{"../x": "why"}`), "`secret_keep` is"},
 		{"1022 a no_progress_hours that is not a whole number", pjSet("no_progress_hours", `1.5`), "`no_progress_hours` is 1.5"},
 		{"1024 a negative no_progress_hours", pjSet("no_progress_hours", `-1`), "`no_progress_hours` is -1"},
 		{"a refresh_units that is not a whole number", pjSet("refresh_units", `1.5`), "`refresh_units` is 1.5"},
 		{"a negative refresh_units", pjSet("refresh_units", `-1`), "`refresh_units` is -1"},
 		{"a refresh_units of 0 (the count off) is valid", pjSet("refresh_units", `0`), ""},
+		{"D6 a long_unit that is a number other than 0", pjSet("long_unit", `5`), "`long_unit` is 5"},
+		{"D6 a long_unit with a negative line", pjSet("long_unit", `{"ctx": 1, "hours": -1}`), "`long_unit` is "},
+		{"D6 a long_unit with a fractional ctx", pjSet("long_unit", `{"ctx": 1.5}`), "`long_unit` is "},
+		{"D6 a long_unit with an unknown line", pjSet("long_unit", `{"tokens": 1}`), "`long_unit` is "},
+		{"D6 a long_unit of 0 (LONG off) is valid", pjSet("long_unit", `0`), ""},
+		{"D6 a long_unit object is valid", pjSet("long_unit", `{"ctx": 150000, "hours": 2.5}`), ""},
+		{"D6 a new_unit_default that is not a bool", pjSet("new_unit_default", `"yes"`), "`new_unit_default` is "},
+		{"D6 a new_unit_default false is valid", pjSet("new_unit_default", `false`), ""},
 		{"1028 a no_progress_hours of 0 (the stop off) is valid", pjSet("no_progress_hours", `0`), ""},
-		{"E66 format is no longer required, and a bad one is not read", pjSet("format", `7`), ""},
+		{"format is no longer required, and a bad one is not read", pjSet("format", `7`), ""},
 		{"1043 an unparseable project.json", put(projectJSON, "{"), "not one JSON object"},
 		{"1045 a children that is not an object", pjSet("children", `[]`), "`children` is []"},
 		{"1047 a child path at or above the root", pjSet("children", `{"up": ".."}`), "is the root or above it"},
 		{"1049 UO-I4: a child path below the root", pjSet("children", `{"low": "sub/child"}`), "resolves below the root"},
 		{"1051 a child path holding a newline", pjSet("children", `{"nl": "../a\nb"}`), "it must be a one-line path"},
-		{"1056 a child_harness entry of {entry, kickoff_dir} keeps it green", func(t *testing.T, root string) {
+		{"1056 a child_harness entry of {entry, kickoff_dir, board} keeps it green", func(t *testing.T, root string) {
 			setJSON(t, root, projectJSON, "children", `{"kid": "../kid"}`)
-			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "work/scratch"}}`)
+			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "work/scratch", "board": "make check"}}`)
 		}, ""},
-		{"1057 a child_harness naming no child", pjSet("child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "k"}}`), "names no `children` entry"},
+		{"1057 a child_harness naming no child", pjSet("child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "k", "board": "true"}}`), "names no `children` entry"},
 		{"1059 a child_harness entry missing its kickoff_dir", func(t *testing.T, root string) {
 			setJSON(t, root, projectJSON, "children", `{"kid": "../kid"}`)
-			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready"}}`)
-		}, "it must be exactly {entry, kickoff_dir}"},
+			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready", "board": "true"}}`)
+		}, "it must be exactly {entry, kickoff_dir, board}"},
+		{"a child_harness entry with no board", func(t *testing.T, root string) {
+			setJSON(t, root, projectJSON, "children", `{"kid": "../kid"}`)
+			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "k"}}`)
+		}, "it must be exactly {entry, kickoff_dir, board}"},
+		{"a child_harness board that is no command", func(t *testing.T, root string) {
+			setJSON(t, root, projectJSON, "children", `{"kid": "../kid"}`)
+			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "k", "board": " "}}`)
+		}, "`child_harness.kid.board` is"},
 		{"1061 a child_harness entry that is not a slash command", func(t *testing.T, root string) {
 			setJSON(t, root, projectJSON, "children", `{"kid": "../kid"}`)
-			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "ready", "kickoff_dir": "k"}}`)
+			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "ready", "kickoff_dir": "k", "board": "true"}}`)
 		}, "`child_harness.kid.entry` is"},
 		{"1063 a child_harness kickoff_dir climbing out of the child", func(t *testing.T, root string) {
 			setJSON(t, root, projectJSON, "children", `{"kid": "../kid"}`)
-			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "../k"}}`)
+			setJSON(t, root, projectJSON, "child_harness", `{"kid": {"entry": "/ready", "kickoff_dir": "../k", "board": "true"}}`)
 		}, "`child_harness.kid.kickoff_dir` is"},
 		{"1068 a reviewers entry naming an installed agent keeps it green", pjSet("reviewers", `[{"agent": "verifier", "paths": ["docs/"]}]`), ""},
 		{"1069 a reviewers entry naming no agent file", pjSet("reviewers", `[{"agent": "nobody", "paths": ["docs/"]}]`), "reviewers[0].agent is"},
 		{"1071 a reviewers entry with no paths", pjSet("reviewers", `[{"agent": "verifier", "paths": []}]`), "reviewers[0].paths is"},
 		{"1073 a reviewers entry with an extra key", pjSet("reviewers", `[{"agent": "verifier", "paths": ["docs/"], "x": 1}]`), "it must be exactly {agent, paths}"},
 		{"1076 a project.json with no sessions", pjSet("sessions", ""), "`sessions` is absent"},
-		{"1078 a session role missing", sessionsWith(`"quick": {"model": "m", "effort": "low", "mode": "auto", "use": "small"}`, `"extra_quick_gone": null`), "`sessions.quick` is missing"},
+		{"1078 a session role missing", sessionsWith(`"quick": {"headless": false, "model": "m", "effort": "low", "mode": "auto", "use": "small"}`, `"extra_quick_gone": null`), "`sessions.quick` is missing"},
 		{"1080 an empty sessions", pjSet("sessions", `{}`), "`sessions.executive` is missing"},
 		{"1082 an effort the CLI does not take", sessionsWith(`"effort": "low"`, `"effort": "turbo"`), "`sessions.quick.effort` is turbo"},
 		{"1084 a model name with a space", sessionsWith(`"model": "m", "effort": "low"`, `"model": "m x", "effort": "low"`), "`sessions.quick.model` is m x"},
@@ -272,15 +284,28 @@ func TestCheckCases(t *testing.T) {
 		{"1090 a session role taco session does not know", sessionsWith(`"quick":`, `"wizard": {"model": "m", "effort": "low", "mode": "auto", "use": "w"}, "quick":`), "`sessions.wizard` is not a role"},
 		{"1092 a session role with no use line", sessionsWith(`"use": "small"`, `"use": " "`), "`sessions.quick.use` is"},
 		{"1119 green without sessions.deploy", nil, ""},
-		{"1123 green with sessions.deploy in default mode", sessionsWith(`"quick":`, `"deploy": {"model": "m", "effort": "low", "mode": "default", "use": "ships"}, "quick":`), ""},
-		{"1126 a deploy mode other than plan, auto or default", sessionsWith(`"quick":`, `"deploy": {"model": "m", "effort": "low", "mode": "yolo", "use": "ships"}, "quick":`), "`sessions.deploy.mode` is yolo; plan or auto or default"},
+		{"1123 green with sessions.deploy in auto mode", sessionsWith(`"quick":`, `"deploy": {"model": "m", "effort": "low", "mode": "auto", "use": "ships"}, "quick":`), ""},
+		{"1126 V184 sessions.deploy in default mode", sessionsWith(`"quick":`, `"deploy": {"model": "m", "effort": "low", "mode": "default", "use": "ships"}, "quick":`), "`sessions.deploy.mode` is default; plan or auto (no session runs in default: a unit asks the developer by `taco stop needs-human`"},
+		{"1127 V184 a unit tier in default mode", sessionsWith(`"mode": "auto", "use": "small"`, `"mode": "default", "use": "small"`), "`sessions.quick.mode` is default; plan or auto"},
+		{"D8 green with a unit tier headless", sessionsWith(`"mode": "auto", "use": "small"`, `"mode": "auto", "use": "small", "headless": true`), ""},
+		{"D8 headless on a tier in plan mode", sessionsWith(`"mode": "auto", "use": "small"`, `"mode": "plan", "use": "small", "headless": true`), "`sessions.quick.headless` is true on mode plan"},
+		{"D8 headless on the executive", sessionsWith(`"use": "runs"`, `"use": "runs", "headless": true`), "`sessions.executive.headless` is true"},
+		{"D8 headless on the architect", sessionsWith(`"use": "drafts"`, `"use": "drafts", "headless": true`), "`sessions.architect.headless` is true"},
+		{"D1 green with a unit tier window", sessionsWith(`"mode": "auto", "use": "small"`, `"mode": "auto", "use": "small", "window": 150000`), ""},
+		{"D1 window on the executive", sessionsWith(`"use": "runs"`, `"use": "runs", "window": 150000`), "`sessions.executive.window` is set"},
+		{"D1 window on the architect", sessionsWith(`"use": "drafts"`, `"use": "drafts", "window": 150000`), "`sessions.architect.window` is set"},
+		{"D1 window zero", sessionsWith(`"use": "small"`, `"use": "small", "window": 0`), "`sessions.quick.window` is 0; a whole number"},
+		{"D1 window under Claude Code's least", sessionsWith(`"use": "small"`, `"use": "small", "window": 60000`), "`sessions.quick.window` is 60000; a whole number of tokens, at least 100000"},
+		{"D1 window fractional", sessionsWith(`"use": "small"`, `"use": "small", "window": 150000.5`), "`sessions.quick.window` is 150000.5; a whole number"},
+		{"D1 window a string", sessionsWith(`"use": "small"`, `"use": "small", "window": "60k"`), "`sessions.quick.window` is 60k; a whole number"},
+		{"D8 headless not a boolean", sessionsWith(`"use": "small"`, `"use": "small", "headless": "yes"`), "`sessions.quick.headless` is yes"},
 		{"1140 a reviewer with no read-only tools line", put(".claude/agents/verifier.md", "---\nname: verifier\ndescription: d\nmodel: inherit\ntools: Read, Edit\n---\n"), "reviewers are read-only"},
 		{"1153 work/scratch/ dropped from .gitignore", put(".gitignore", "\n"), "work/scratch/probe is not ignored"},
 		{"1157 an absent .claude/settings.local.json owes no ignore line", nil, ""},
 		{"1161 an existing .claude/settings.local.json that is not ignored", put(localJSON, "{}"), ".claude/settings.local.json is not ignored"},
 		{"1182 a home-directory Read deny needs no .gitignore line", settingsSet("permissions", `{"allow": ["Bash(taco:*)"], "deny": ["Read(~/.aws/credentials)", "Read(/etc/secret)"]}`), ""},
 		{"1187 a settings.json with no deny is green", settingsSet("permissions", `{"allow": ["Bash(taco:*)"]}`), ""},
-		{"E66 a project's own unknown key passes (E104)", pjSet("my_key", `{"any": [1]}`), ""},
+		{"a project's own unknown key passes", pjSet("my_key", `{"any": [1]}`), ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -306,9 +331,6 @@ func TestCheckCases(t *testing.T) {
 // board left green and the warning in check.log.
 func TestCheckAuditWarnings(t *testing.T) {
 	isolate(t)
-	perms := func(rules string) func(t *testing.T, root string) {
-		return settingsSet("permissions", `{"allow": ["Bash(taco:*)"], "deny": [`+rules+`]}`)
-	}
 	cases := []struct {
 		name       string
 		mutate     func(t *testing.T, root string)
@@ -319,9 +341,6 @@ func TestCheckAuditWarnings(t *testing.T) {
 		{"defaultMode auto", settingsSet("permissions", `{"allow": ["Bash(taco:*)"], "defaultMode": "auto"}`), "`permissions.defaultMode` auto does not take effect", `delete "defaultMode"; taco session passes --permission-mode`},
 		{"defaultMode bypassPermissions in settings.local.json", put(localJSON, `{"permissions": {"defaultMode": "bypassPermissions"}}`), "`permissions.defaultMode` bypassPermissions", `delete "defaultMode"`},
 		{"a /abs/path rule meant as //abs/path", settingsSet("permissions", `{"allow": ["Bash(taco:*)", "Read(/tmp/x/**)"]}`), "`Read(/tmp/x/**)` is anchored at the project root", `"Read(//tmp/x/**)"`},
-		{"E35 an Edit-only deny", perms(`"Edit(.env)"`), "`Edit(.env)` has no Read deny beside it", `"Read(.env)"`},
-		{"E35 Read(*)", perms(`"Read(*)"`), "`Read(*)` names no file", `"Read(<file>)", one per secret file`},
-		{"F6 Read(~/.x/**) alone", perms(`"Read(~/.x/**)"`), "`Read(~/.x/**)` names no file", `"Read(<file>)", one per secret file`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -344,14 +363,10 @@ func TestCheckAuditWarnings(t *testing.T) {
 	if fs := projectAudit(root); len(fs) != 0 {
 		t.Errorf("the clean forms warn nothing: %+v", fs)
 	}
-	setJSON(t, root, settingsRel, "permissions", `{"allow": ["Bash(taco:*)"], "deny": ["Read(~/.x/**)", "Read(~/.x/key)"]}`)
-	if fs := projectAudit(root); len(fs) != 0 {
-		t.Errorf("F6 a folder deny beside a file deny under it warns nothing: %+v", fs)
-	}
 }
 
 // 1037, 1039: the manifest decides which files under the ownable folders are
-// the harness's (E74).
+// the harness's.
 func TestCheckManifestOwnership(t *testing.T) {
 	isolate(t)
 	root := checkFixture(t)

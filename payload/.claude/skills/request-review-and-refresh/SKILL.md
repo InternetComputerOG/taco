@@ -13,4 +13,4 @@ The developer asked for what otherwise starts by itself
    `taco wait` running. `FAIL refresh`: say what it said, and stop.
 2. Run `taco wait` in the background if none is live, and end the turn with
    one line. Once no unit is live, the wait starts the review architect and
-   prints `REFRESH`, whose act the executive skill §2 holds.
+   prints `OK refresh <name>` and goes on watching it; the executive skill §2 says what the executive does.

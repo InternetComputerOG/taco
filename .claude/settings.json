@@ -41,28 +41,6 @@
         ]
       }
     ],
-    "Setup": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "InstructionsLoaded": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
     "UserPromptSubmit": [
       {
         "hooks": [
@@ -94,24 +72,6 @@
             "async": true
           }
         ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook guard-shell || exit 2"
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook guard-writes || exit 2"
-          }
-        ]
       }
     ],
     "PermissionRequest": [
@@ -121,6 +81,15 @@
             "type": "command",
             "command": "taco hook log",
             "async": true
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "taco hook permit || exit 0",
+            "timeout": 5
           }
         ]
       }
@@ -180,17 +149,6 @@
         ]
       }
     ],
-    "MessageDisplay": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
     "SubagentStart": [
       {
         "hooks": [
@@ -203,39 +161,6 @@
       }
     ],
     "SubagentStop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "TaskCreated": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "TaskCompleted": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "TeammateIdle": [
       {
         "hooks": [
           {
@@ -288,39 +213,6 @@
         ]
       }
     ],
-    "CwdChanged": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "DirectoryAdded": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "WorktreeRemove": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
     "PreCompact": [
       {
         "hooks": [
@@ -343,40 +235,7 @@
         ]
       }
     ],
-    "PreModelSwitch": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
     "PostModelSwitch": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "Elicitation": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "taco hook log",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "ElicitationResult": [
       {
         "hooks": [
           {

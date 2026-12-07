@@ -1,9 +1,15 @@
 # The run's ends — kick-off, triage, the refresh, the chain
 
-**One invariant governs every section: at most one session acts in any one
-working tree at a time.** "Acts" means writes a tracked file, commits,
-spawns, or closes a session; reading, asking and answering are not acting.
-Units of different repos act at once, and units of one repo only as a
+**One invariant governs every section: at most one session writes any one
+path at a time: a live unit owns its `Writes:`, and the executive's record
+paths commit beside it through taco's writers.** The record paths are the
+doc and its records file, `work/ledger.md` and its records file, the build
+order and `work/scratch/asks/`; `taco commit` takes them beside a live unit
+when its `Writes:` does not name them, and refuses any other path. A record
+path the unit names (the doc, as a rule) takes `taco record` and the
+executive's step-log line by `taco record --note "<text>"`; any other edit of
+it waits for the unit's exit. Spawning and closing sessions stay the
+executive's. Units of different repos act at once, and units of one repo only as a
 parallel group (`groups.md`). A cross-project act, a conductor's merge unit
 acting in a child that runs its own TACO run, holds that child's spawns by
 `taco hold <child>` first and releases the hold in every exit path
@@ -28,18 +34,33 @@ acting in a child that runs its own TACO run, holds that child's spawns by
    goes to the previous doc's step log or the ledger, committed and pushed.
    Then stop: the executive acts from here, and its `taco wait` ends you.
 
+**A target's move** (its pin moved to a new TACO, its run kept): the
+executive holds its own checkout first, at a unit boundary (no unit line in
+`taco status`), by `taco hold .` run in the background as a wait is, and
+goes on only at its `OK hold` line; then the `TaskStop` of its own wait, the
+move, `taco hold . --release`, and `taco wait` again. A `FAIL hold` names
+the act that stands: make it, then hold again. The hold, not the `TaskStop`,
+is what stops the wait spawning in the pass between your `taco status` and
+the stop.
+
 ## 2. Discoveries — triage, fix and continue
 
 The doc gives a direction: a **done path**, a triage rule and an exit test.
 Its drafted units are a starting point, which you reshape with a step-log
 line: add, split, reorder or merge units, add a deploy, a spec edit or a
 harness fix. A discovery is a bug, a failing check, a spec conflict, a
+block that has drifted from reality (its `Do:` names a state that no longer
+holds: fixed as a spec conflict is, in the doc, by editing the block with a
+step-log line, never only in §8's results), a
 `blocked_on:`, an `ERROR` line or a fired re-plan trigger. Each takes the
 first route that fits, recorded in the doc's findings register:
 
 1. **It blocks the done path.** Fix it now, where it lies (the code, the spec
    by the Decisions route `CLAUDE.md` names, the harness, a deploy): by the
-   live unit as a widening, or as a unit added to the doc. Then resume.
+   live unit as a widening, or as a unit added to the doc. Then resume. A
+   fault whose cause no session has proven goes to a unit that audits it,
+   weighs the fixes and builds one; its block names the symptom and the
+   evidence, never a cause or a fix.
 2. **It is wrong in what this run built,** but does not block. Queue it for
    an iteration pass; it is fixed before close-out.
 3. **It belongs to a later phase.** A ledger line naming the phase and its
@@ -77,19 +98,27 @@ are no progress.
   is left to spawn, `taco wait` starts a fresh architect once the header's
   `cleared=` reaches `refresh_units` (`.claude/project.json`; absent 20, 0
   turns the count off; with five or fewer units left in the phase, at that
-  phase's end), after a phase mark, or when the developer asked
+  phase's end), once your last context (the `tokens` record's `ctx`) is at
+  `refresh_context` (absent 200000, 0 turns it off; each trigger switches
+  alone), so a long run refreshes instead of compacting, after a phase
+  mark, or when the developer asked
   (`/request-review-and-refresh`). It reviews the run from the developer's
   intent, adapts the doc and runs `taco spawn refresh executive <doc>`
   (`../../architect/references/review-and-refresh.md`), and the new
   executive's first `taco wait` ends both. Until then it is the one session
-  acting; your part is SKILL §2's `REFRESH`.
+  acting; your part is SKILL §2's `OK refresh`.
 - **A phase mark** is a phase heading followed by `Refresh:`. Its last unit
   is a `/settle` pass (`taco kickoff --check` requires it), spawned by `taco
   wait` like any unit, whose worklist starts with
   `.claude/skills/settle/references/phase-mark.md`'s audit; it lands its
   own corrections. `taco record` rewrites the line to `Refreshed: <date>`
   once the phase is ticked, and the review and refresh follows.
-- **X.1** (`CLOSEOUT`): measure the doc's done criteria on HEAD and the
+- **An executive act** (`ACT <id>`: a `(the executive)` row before the
+  doc's last) is done by its block mid-run, then `taco record <id>`; it is
+  no close-out. **A hold row** (`AWAIT <id>: <who>`, `(hold: <who>)`) takes
+  no stop: the wait keeps waiting, the rows whose `Entry:` does not name it
+  go on, and `taco record <id>` ticks it once `<who>` has acted.
+- **X.1** (`CLOSEOUT`, the doc's last executive row): measure the doc's done criteria on HEAD and the
   latest deploy, each with a step-log line; a red criterion is a unit first,
   unless only a developer-held item holds it red (`deferred: <owner, item>`).
   Then §4 when the doc chains, else one commit (X.1's tick, the step-log

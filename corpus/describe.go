@@ -257,28 +257,39 @@ func DescribeSpan(root, target string, w io.Writer) (int, string) {
 func DescribeAsk(root, target string, w io.Writer) int {
 	lock, _ := LoadLock(root)
 	spans := lock.obj("spans")
-	ql := strings.ToLower(target)
+	words := strings.Fields(strings.ToLower(target))
+	// holds is how many of the query's words hay holds, in any order.
+	holds := func(hay string) int {
+		hay, n := strings.ToLower(hay), 0
+		for _, w := range words {
+			if strings.Contains(hay, w) {
+				n++
+			}
+		}
+		return n
+	}
 	type hit struct {
 		address, kind, where string
 		ctx                  []string
+		n                    int
 	}
 	var hits []hit
 	for _, sid := range spans.Keys() {
 		rec := spans.obj(sid)
 		areas, _ := rec.Get("areas")
 		owns, _ := rec.Get("owns")
-		hay := strings.ToLower(fmt.Sprintf("%s %s %s %s %s %s %s", sid, field(rec, "doc"), field(rec, "claim"),
+		hay := (fmt.Sprintf("%s %s %s %s %s %s %s", sid, field(rec, "doc"), field(rec, "claim"),
 			strings.Join(strs(areas), " "), field(rec, "load"), field(rec, "skip"), strings.Join(strs(owns), " ")))
-		if strings.Contains(hay, ql) {
+		if n := holds(hay); n > 0 {
 			hits = append(hits, hit{sid, "span", fmt.Sprintf("docs/%s:%s", field(rec, "doc"), num(rec, "line")),
-				[]string{"claim: " + or(field(rec, "claim"))}})
+				[]string{"claim: " + or(field(rec, "claim"))}, n})
 		}
 		items := append([]string(nil), rec.obj("items").Keys()...)
 		sort.Strings(items)
 		for _, it := range items {
-			if strings.Contains(strings.ToLower(it), ql) {
+			if n := holds(it); n > 0 {
 				hits = append(hits, hit{it, "item anchor", fmt.Sprintf("docs/%s (span %s)", field(rec, "doc"), sid),
-					[]string{"an item is a hash sub-unit; run: taco describe --span " + sid}})
+					[]string{"an item is a hash sub-unit; run: taco describe --span " + sid}, n})
 			}
 		}
 	}
@@ -289,15 +300,28 @@ func DescribeAsk(root, target string, w io.Writer) int {
 			continue
 		}
 		for i, line := range splitLines(text) {
-			if strings.Contains(strings.ToLower(line), ql) {
+			if n := holds(line); n > 0 {
 				s := strip(line)
 				if r := []rune(s); len(r) > 200 {
 					s = rstrip(string(r[:200])) + " …"
 				}
-				hits = append(hits, hit{rp, "record line", fmt.Sprintf("%s:%d", rp, i+1), []string{s}})
+				hits = append(hits, hit{rp, "record line", fmt.Sprintf("%s:%d", rp, i+1), []string{s}, n})
 			}
 		}
 	}
+	// A candidate holds every word; where none does, the nearest ones, holding
+	// the most words and more than half of them, stand with the count named.
+	best := 0
+	for _, h := range hits {
+		best = max(best, h.n)
+	}
+	kept := hits[:0]
+	for _, h := range hits {
+		if h.n == best && 2*best > len(words) {
+			kept = append(kept, h)
+		}
+	}
+	hits = kept
 	if len(hits) == 0 {
 		fmt.Fprintf(w, "no match for %s\n", pyRepr(target))
 		return 1
@@ -315,6 +339,8 @@ func DescribeAsk(root, target string, w io.Writer) int {
 	}
 	if _, exact := spans.Get(target); exact {
 		fmt.Fprintf(w, "status: exact span id · resolved from the index; read it with taco describe --span %s\n", target)
+	} else if best < len(words) {
+		fmt.Fprintf(w, "status: %d candidate(s), each holding %d of the %d words · located, not verified — read one with taco describe --span <id>\n", len(hits), best, len(words))
 	} else {
 		fmt.Fprintf(w, "status: %d candidate(s) · located, not verified — read one with taco describe --span <id>\n", len(hits))
 	}

@@ -31,7 +31,7 @@ progress, rather than a messy repo or a stalled build.
   [The / commands](#the--commands) · [Tools](#the-tools-a-step-gets) ·
   [Update](#update-taco) · [Pause](#pause-and-resume-a-run) ·
   [Remove](#take-taco-out) · [Help](#something-went-wrong) ·
-  [REFERENCE.md](REFERENCE.md)
+  [REFERENCE.md](REFERENCE.md) · [Benchmark](docs/benchmark.md)
 
 ## What TACO is
 
@@ -50,8 +50,9 @@ own risk!**
 ### Drift mitigation: automatic executive refreshes
 
 A Claude session that runs a long build can drift: it can spend a day polishing
-something nobody will ever see. So every 20 finished steps, by itself, TACO
-stops between two steps and starts a fresh *architect* (the session that plans)
+something nobody will ever see. So every 20 finished steps, and when the
+executive's context reaches 200,000 tokens, by itself, TACO stops between two
+steps and starts a fresh *architect* (the session that plans)
 that never saw the work. It:
 
 1. rereads what you asked for, from first principles, before it reads the log;
@@ -141,9 +142,9 @@ version.
 - a long run is many sessions, so it uses a lot of your Claude plan. Start with
   a small build and look at your usage.
 
-Hooks refuse the worst of it (writes outside the repo, force-pushes, deleting
-whole trees), but they are not a sandbox. Use a machine, accounts and keys you
-can trust to it.
+No hook refuses a command or a write: a session may write outside the repo,
+force-push or delete whole trees, and TACO is not a sandbox. Use a machine,
+accounts and keys you can trust to it.
 
 ## What you need
 
@@ -447,7 +448,8 @@ your intent or your answers: where it doubts one, it writes an open item.
 - **To ask for one now** (an executive seems confused, or keeps going round in
   circles), type `/request-review-and-refresh` in its tab.
 - **To change the count**, set `"refresh_units": 10` in `.claude/project.json`
-  and commit it, between runs. `0` turns the count off.
+  and commit it, between runs. `0` turns the count off. `"refresh_context"`
+  sets the context size the same way (`0` off).
 
 ### 5. Close out
 

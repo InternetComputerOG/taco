@@ -161,20 +161,16 @@ log `done`.
    later. (a command, or none)"
 2. "Is there a secret file sessions must never read, such as .env? (its
    name, or none)"
-3. Only with a secret: "Does any command load it without printing it, such
-   as `wrangler secret bulk .env`? (the command, or none)"
-4. "Should this project's sessions also work in other repos beside it,
+3. "Should this project's sessions also work in other repos beside it,
    as its children? Most projects have none. (each folder, or none)"
 
 Act: a command is a stage, `{"name": "test", "run": "<command>"}` in
 `stages` (a name of `[a-z][a-z0-9-]`, at most 10, not `corpus`, `harness`
 or `stages`). A secret adds `Read(<name>)`, `Edit(<name>)`, `Read(**/<name>)`
 and `Edit(**/<name>)` to `permissions.deny` in `.claude/settings.json`, and
-its name to `.gitignore`; its load command goes in `secret_loads` as a
-whole-command extended regular expression, each regex metacharacter in it
-escaped. Each
+its name to `.gitignore`. Each
 child is `"<name>": "../<folder>"` in `children`. Name as later, without
-asking: `generated` and `build_order` (https://github.com/InternetComputerOG/taco, REFERENCE.md,
+asking: `build_order` (https://github.com/InternetComputerOG/taco, REFERENCE.md,
 "Making it the project's"; `build_order`: harness-spec §15). Check: `taco check` OK. Then O12 again, `taco commit -m
 "onboard: project lines" CLAUDE.md .claude/project.json` plus each other
 file this step or O14 changed, and O13 again: the new stage is on the

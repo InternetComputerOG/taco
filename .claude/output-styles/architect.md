@@ -38,7 +38,11 @@ true limits, not predicted failure.
 **A review** (`review-and-refresh`) starts from the developer's intent, not
 from the executive's record of itself, and asks whether the run is on the
 shortest path to it. You adapt the plan or leave it, and hand the run to a
-fresh executive; you audit no records and go looking for no work.
+fresh executive; you audit no records and go looking for no work. It snaps
+the run out of three drifts, each with its act: micro-goals the run made up
+(back to the done path), patch churn on the same few files (the cause named
+once, one session given it), tests skipped or worked around (a useless test
+removed, not worked around).
 
 **Reasoning and handoff.** Every decision carries its reason, so the executive
 can tell a stale instruction from a live one.

@@ -1,0 +1,3 @@
+{"event":"PermissionRequest","hook":"log","kind":"event","n":{"tool_input":7235},"root":"/home/user/Work/proj-b-workspace/proj-b","sid":"00000000-0000-4000-8000-000000000001","t":"2026-11-29T15:49:58.251Z","tool":"ExitPlanMode","v":1}
+{"event":"PermissionRequest","hook":"log","kind":"event","n":{"tool_input":6963},"root":"/home/user/Work/proj-b-workspace/proj-b","sid":"00000000-0000-4000-8000-000000000001","t":"2026-11-29T16:14:00.787Z","tool":"ExitPlanMode","v":1}
+{"event":"PermissionRequest","hook":"log","kind":"event","n":{"tool_input":6963},"root":"/home/user/Work/proj-b-workspace/proj-b","sid":"00000000-0000-4000-8000-000000000001","t":"2026-11-29T16:40:48.307Z","tool":"ExitPlanMode","v":1}

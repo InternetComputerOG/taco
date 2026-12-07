@@ -290,7 +290,7 @@ func ParseDoc(path string) (*Doc, error) {
 }
 
 // TocRow is one row of docs/toc.md: file | class | wins on | load when |
-// skip when, with or without the old rev column after them (D12).
+// skip when, with or without an older index's rev column after them.
 type TocRow struct {
 	File, Class, Wins, Load, Skip string
 	Line                          int
@@ -451,7 +451,7 @@ func Gaps(text string) []Gap {
 var (
 	invariantRE = regexp.MustCompile(`^- \*\*(.+?)\.?\*\*`)
 	// inlineInvRE: a `<span id>#<name>` on the Invariants line itself, the
-	// form a project's own gate accepts (F4).
+	// form a project's own gate accepts.
 	inlineInvRE = regexp.MustCompile("`[^`#\\s]+#([^`]+)`")
 )
 

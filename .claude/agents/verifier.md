@@ -33,5 +33,4 @@ with one line of evidence, then **claimed but missing** (never the tick,
 commit or step-log line that follow your pass), then at most three one-line
 **risks**: only what could make a figure, an invariant, security or the done
 path wrong. Resumed with a fix: rule on that item only. Never edit a file.
-"Tests exist" is not "tests pass". One bare command per Bash call: no `;`,
-`&&`, pipe, `$(…)` or heredoc.
+"Tests exist" is not "tests pass".

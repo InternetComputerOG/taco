@@ -13,7 +13,7 @@ import (
 )
 
 // cmdCorpus regenerates the lock, resolves the citations and runs the form
-// gates in one call (REFERENCE.md Corpus, I129).
+// gates in one call (REFERENCE.md Corpus), so the board reads both at once.
 func cmdCorpus(e *env, args []string) int {
 	fs := flag.NewFlagSet("corpus", flag.ContinueOnError)
 	check := fs.Bool("check", false, "write nothing; exit 1 naming what moved when the lock is stale (the board's corpus stage)")
@@ -96,16 +96,20 @@ func cmdCorpus(e *env, args []string) int {
 }
 
 // cmdDescribe answers one look-up from the lock and the parser (REFERENCE.md
-// Corpus). Where project.json's corpus is a path, the corpus is there (I119).
+// Corpus). Where project.json's corpus is a path, the corpus is there: a
+// child reads its parent's corpus by that link.
 func cmdDescribe(e *env, args []string) int {
 	fs := flag.NewFlagSet("describe", flag.ContinueOnError)
 	route := fs.Bool("route", false, "<doc-key|file>: one line per span of the document: id, location, load, skip")
 	span := fs.Bool("span", false, "<id>: one span's header, staleness warnings, fields and body")
-	ask := fs.Bool("ask", false, "<query>: located candidates in the lock, docs/decisions.md and work/ledger.md (exit 1: none)")
+	ask := fs.Bool("ask", false, "<words>: located candidates in the lock, docs/decisions.md and work/ledger.md holding the words, quoted or not, in any order (exit 1: none)")
 	gaps := fs.Bool("gaps", false, "[<file|dir>]: one line per gap marker; default every file docs/toc.md lists")
-	pos, code, stop := parse(e, "describe", fs, args, 0, 1)
+	pos, code, stop := parse(e, "describe", fs, args, 0, len(args))
 	if stop {
 		return code
+	}
+	if !*ask && len(pos) > 1 {
+		return usage(e, "describe", fmt.Sprintf("takes 0 to 1 arguments, got %d", len(pos)))
 	}
 	modes := 0
 	for _, b := range []bool{*route, *span, *ask, *gaps} {
@@ -121,7 +125,7 @@ func cmdDescribe(e *env, args []string) int {
 	}
 	target := ""
 	if len(pos) > 0 {
-		target = pos[0]
+		target = strings.Join(pos, " ")
 	}
 	root := projectRoot(e, false)
 	if root == "" {

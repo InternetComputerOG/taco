@@ -80,7 +80,10 @@ func cmdUpdate(e *env, args []string) int {
 	if len(m.pending) > 0 {
 		return fail("the last update is not done: %s pending; resolve them in its session (in a herdr pane: %s), which ends with taco update %s --done", strings.Join(m.pending, ", "), startLine(root, "update"), root)
 	}
-	pin, _ := readPin(root)
+	pin, err := readPin(root)
+	if err != nil {
+		return fail("%v", err)
+	}
 	up := &upd{old: m.payload}
 	if up.old == "" {
 		up.old = pin // a manifest from before the record: the pin's payload

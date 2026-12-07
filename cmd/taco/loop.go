@@ -1,8 +1,7 @@
 package main
 
-// taco start-loop, teardown and wait's loop events (REFERENCE.md Run; audit rows
-// C32–C42, C102, C108, C112): the conductor's parallel loops (lifecycle
-// §9.2, §9.6, §9.8). The layout is harness-spec §15's, computed once here.
+// taco start-loop, teardown and wait's loop events (REFERENCE.md Run): the
+// conductor's parallel loops (lifecycle §9.2, §9.6, §9.8). The layout is harness-spec §15's, computed once here.
 
 import (
 	"bytes"
@@ -25,11 +24,13 @@ var (
 	childEntry = regexp.MustCompile(`^(\.\./)+[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	boPath     = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.md$`)
 	askID      = regexp.MustCompile(`^[a-z0-9-]{1,16}$`)
-	serialOnly = regexp.MustCompile(`\bserial\b`) // F13: a mark on the brief's Entry line, not its prose
+	serialOnly = regexp.MustCompile(`\bserial\b`) // a mark on the brief's Entry line, not its prose
 	originSlug = regexp.MustCompile(`([^/:]+)/([^/]+)$`)
 	answered   = regexp.MustCompile(`(?m)^answer `)
 	sentence   = regexp.MustCompile(`[.;!?](\s|$)|\n\s*\n`)
 	negated    = regexp.MustCompile(`\b(not|no|nothing|never|none|nobody|neither|nor)\b|n't`)
+	abbrev     = regexp.MustCompile(`\b(e\.g|i\.e|etc|cf|vs)\.`)
+	clauseEnd  = regexp.MustCompile(`[,:—()]|\b(so|but|while|because|though|although|which|whereas)\b`)
 )
 
 // layout is a loop's run directory and, per repo (the parent first), its
@@ -120,7 +121,7 @@ func inventory(root string) []string {
 	return strings.Split(string(b), "\n")
 }
 
-// --- start-loop (C32–C36) -----------------------------------------------------
+// --- start-loop -----------------------------------------------------------------
 
 func cmdStartLoop(e *env, args []string) int {
 	fs := flag.NewFlagSet("start-loop", flag.ContinueOnError)
@@ -169,7 +170,7 @@ func cmdStartLoop(e *env, args []string) int {
 		return bad(fmt.Sprintf("name `%s` is not a herdr name (at most 32 of [a-z0-9_-])", name))
 	}
 	// Live loops, each run once: the inventory's loop lines and the run/<run>
-	// worktrees of this checkout under its own run directories (F15, C.10).
+	// worktrees of this checkout under its own run directories.
 	live := map[string]bool{}
 	for _, ln := range inventory(root) {
 		if f := strings.Fields(ln); len(f) > 1 && f[0] == "loop" {
@@ -227,7 +228,7 @@ func cmdStartLoop(e *env, args []string) int {
 		return bad(err.Error())
 	}
 
-	// C102, lifecycle §9.2 step 1: the row set running with its change-log
+	// lifecycle §9.2 step 1: the row set running with its change-log
 	// line, committed by name and pushed, so the branch is cut from a main
 	// that already says so. main is level with origin/main (checked above).
 	if st == "planned" {
@@ -235,7 +236,7 @@ func cmdStartLoop(e *env, args []string) int {
 		if !ok {
 			return bad("no row for " + run + " in " + l.bo + "'s Runs table")
 		}
-		// R.5: the write checks a merge hold under executive.lock, as taco
+		// The write checks a merge hold under executive.lock, as taco
 		// hold's take does, so no row commit lands under a hold.
 		var held []string
 		werr := editInv(root, func(b string) (string, bool) {
@@ -296,7 +297,7 @@ func cmdStartLoop(e *env, args []string) int {
 	}
 	lws := wc.Result.Workspace.ID
 	left = append(left, "workspace "+lws)
-	// F65: spawn's precondition wants an upstream in every loop checkout;
+	// spawn's precondition wants an upstream in every loop checkout;
 	// teardown deletes it.
 	if out, err := exec.Command("git", "-C", par, "push", "-q", "-u", "origin", "run/"+run).CombinedOutput(); err != nil {
 		return fail("push", strings.TrimSpace(string(out)))
@@ -315,7 +316,7 @@ func cmdStartLoop(e *env, args []string) int {
 		}
 	}
 	// The grant (herdr-loop §1): the loop checkout's children that exist,
-	// which are the --child worktrees just made; the lean start (D16).
+	// which are the --child worktrees just made, granted at the lean start.
 	tl := roleTools(e, "architect", par)
 	if flags, err = leanFlags(e, flags, "architect", grant(e, par, "", par), par, tl); err != nil {
 		return fail("settings", err.Error())
@@ -333,7 +334,7 @@ func cmdStartLoop(e *env, args []string) int {
 	if step != "" {
 		return fail(step, why)
 	}
-	// The loop line (C102), <seen> empty.
+	// The loop line, <seen> empty.
 	ln := fmt.Sprintf("loop %s %s %s %s -\n", run, lws, l.dir, or(strings.Join(kids, ",")))
 	if err := editInv(root, func(b string) (string, bool) {
 		if b != "" && !strings.HasSuffix(b, "\n") {
@@ -427,7 +428,7 @@ func runStatus(md, run string) string {
 	return ""
 }
 
-// --- teardown (C37–C39, C112) -------------------------------------------------
+// --- teardown ---------------------------------------------------------------
 
 func cmdTeardown(e *env, args []string) int {
 	fs := flag.NewFlagSet("teardown", flag.ContinueOnError)
@@ -606,9 +607,12 @@ func cmdTeardown(e *env, args []string) int {
 		d := filepath.Join(l.dir, l.rels[i])
 		var out string
 		var err error
+		// a workspace the developer has closed is gone from herdr, and
+		// the clean parent worktree goes by git, as a child's does.
 		if i == 0 && lws != "" {
 			out, err = herdr(e, "worktree", "remove", "--workspace", lws)
-		} else {
+		}
+		if i != 0 || lws == "" || err != nil && strings.Contains(out, "workspace_not_found") {
 			var b []byte
 			b, err = exec.Command("git", "-C", l.repos[i], "worktree", "remove", d).CombinedOutput()
 			out = strings.TrimSpace(string(b))
@@ -652,7 +656,7 @@ func cmdTeardown(e *env, args []string) int {
 			}
 		}
 	}
-	// C112: the loop line goes with the loop.
+	// The loop line goes with the loop.
 	if err := editInv(root, func(b string) (string, bool) {
 		var keep []string
 		for _, ln := range strings.SplitAfter(b, "\n") {
@@ -665,6 +669,9 @@ func cmdTeardown(e *env, args []string) int {
 	}); err != nil {
 		return fail("inventory", err.Error())
 	}
+	// The run's close: the temp folders of every session that ran in its
+	// checkouts, by their logs, within dropTmp's bounds.
+	dropTmp(e, runTmp(e, l.dir, root), 0)
 	fmt.Fprintln(e.stdout, "OK teardown "+run)
 	return exitOK
 }
@@ -701,14 +708,19 @@ func agentList(e *env) ([]agent, error) {
 	return v.Result.Agents, nil
 }
 
-// --- wait's loop events (coord-design §4 step 4; C42, C108) -----------------
+// --- wait's loop events (coord-design §4 step 4) ---------------------------
 //
 // A loop line is `loop <run> <ws> <run dir> <children|-> <seen|->`; <seen>
 // holds the keys already reported (ask:<id>, ready:<repo>#<n>@<sha7>,
-// gone:<name>, blocked:<name>, wait:<name>, and blk:<name> for a first
-// blocked poll), so each event is reported once as new by any number of
-// calls; an ASK, READY, GONE or BLOCKED whose state still holds comes again
-// from a pass that fires nothing (F44).
+// gone:<name>, blocked:<name>, and blk:<name> for a first blocked poll), so
+// each event is reported once by any number of calls, and not again while its
+// state stands. ALLWAIT is told once per set of loops and reasons, the
+// set kept in work/scratch/allwait.md.
+
+// allwaitStands is this pass's ALLWAIT: every loop waits on the developer
+// and no unit of the checkout is live. While it stands, TIMEOUT does not end
+// the wait (W.1): the wait reports the loop that moves.
+var allwaitStands bool
 
 // loopLines is the inventory's loop lines, split into fields.
 func loopLines(root string) [][]string {
@@ -740,25 +752,22 @@ func setLoopSeen(root, run string, seen []string) {
 }
 
 // loopEvent reads each loop once: the first event not in its <seen>, its
-// key recorded, or an ERROR (exit 1); again is the first reported event that
-// still stands, which wait prints only with no unit live. quiet is no unit of
-// the caller live, which ALLWAIT needs (lifecycle §9.6).
-func loopEvent(e *env, root string, quiet bool) (ev string, code int, again string) {
+// key recorded, or an ERROR (exit 1). quiet is no unit of the caller live,
+// which ALLWAIT needs (lifecycle §9.6).
+func loopEvent(e *env, root string, quiet bool) (ev string, code int) {
 	loops := loopLines(root)
 	if len(loops) == 0 {
-		return "", exitOK, ""
+		return "", exitOK
 	}
 	prefix, _ := readObj(filepath.Join(root, projectJSON))["prefix"].(string)
-	type waiting struct {
-		run, name string
-		seen      []string
+	if prefix == "" && len(unitLines(root)) > 0 {
+		return "", exitOK // a unit here (a merge, a sync) is rewriting it: the next pass reads it
 	}
-	var waits []waiting
 	var says []string
-	allIdle, fresh := true, false
+	allIdle := true
 	for _, f := range loops {
 		if len(f) != 6 || !runName.MatchString(f[1]) || !filepath.IsAbs(f[3]) {
-			return "ERROR loop: malformed loop line: " + strings.Join(f, " "), exitFail, ""
+			return "ERROR loop: malformed loop line: " + strings.Join(f, " "), exitFail
 		}
 		run := f[1]
 		var kids, seen []string
@@ -773,19 +782,12 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 			msg = fmt.Sprintf("its run directory %s is not the layout's (%s)", f[3], l.dir)
 		}
 		if msg != "" {
-			return "ERROR loop " + run + ": " + msg, exitFail, ""
+			return "ERROR loop " + run + ": " + msg, exitFail
 		}
 		has := func(k string) bool { return slices.Contains(seen, k) }
-		mark := func(ev string, keys ...string) (string, int, string) {
+		mark := func(ev string, keys ...string) (string, int) {
 			setLoopSeen(root, run, append(seen, keys...))
-			return ev, exitOK, ""
-		}
-		// F44: a reported event whose state still holds, the first one, comes
-		// again from a pass that fires nothing (wait.go's one rule).
-		stand := func(ev string) {
-			if again == "" {
-				again = ev
-			}
+			return ev, exitOK
 		}
 		drop := func(pre string) {
 			if k := slices.DeleteFunc(slices.Clone(seen), func(s string) bool { return strings.HasPrefix(s, pre) }); len(k) != len(seen) {
@@ -799,7 +801,7 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 		}
 		par := paths[0]
 		asks, _ := filepath.Glob(filepath.Join(par, "work", "scratch", "asks", "*.md"))
-		asking := false // R.4 (F33): a reported ask waits on the conductor's route
+		asking := false // a reported ask waits on the conductor's route
 		for _, a := range asks {
 			id := strings.TrimSuffix(filepath.Base(a), ".md")
 			if !isFile(a) || !askID.MatchString(id) {
@@ -809,20 +811,23 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 				if !has("ask:" + id) {
 					return mark(fmt.Sprintf("ASK %s %s %s", run, id, a), "ask:"+id)
 				}
-				stand(fmt.Sprintf("ASK %s %s %s", run, id, a))
 				asking = true
 			}
 		}
-		// F84: a merged loop waits on its teardown, no developer, and stands
-		// with no gh call.
-		if has("merged:" + run) {
+		// A merged loop waits on its teardown, no developer, with no gh call;
+		// one told beside a unit live here (defer:merged:) is read again
+		// once none is, when the wait tears it down.
+		if has("merged:"+run) || !quiet && has("defer:merged:"+run) {
 			allIdle = false
-			stand("MERGED " + run)
 			continue
 		}
 		// The loop's current session: its inventory header's name, or the
 		// architect before that file exists, and its handoff= names.
 		hd, _ := header(par)
+		if hd["paused"] != "" { // a paused loop is no GONE
+			allIdle = false
+			continue
+		}
 		name := hd["name"]
 		if name == "" {
 			name = prefix + "-" + run + "-architect"
@@ -833,16 +838,16 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 			if n == "" || n == "-" || i > 0 && n == name {
 				continue
 			}
-			raw, err := agentGet(e, n) // F41: a nameless session found by its title
+			raw, err := agentGet(e, n) // a nameless session found by its title
 			if err != nil {
-				if gone(raw) { // F58: another project's of the name is none of this loop's
+				if gone(raw) { // another project's of the name is none of this loop's
 					continue
 				}
-				return "ERROR herdr: " + raw, exitFail, ""
+				return "ERROR herdr: " + raw, exitFail
 			}
 			st := gotAgent(raw).Status
 			live = true
-			// F42: a handoff stands only while its session works or asks; an
+			// A handoff stands only while its session works or asks; an
 			// idle kick-off architect has nothing left, and wait ends it.
 			if i == 0 {
 				status = st
@@ -850,19 +855,20 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 				handoff = true
 			}
 		}
-		// F30: herdr reads a finished turn nobody has viewed as done, which is
+		// herdr reads a finished turn nobody has viewed as done, which is
 		// idle too; the session waits only with no unit line of its own and
 		// no handoff standing (loops.md §6's merge condition).
-		// F83: nor a NEXT row in its doc, which holds from the clear that
+		// Nor a NEXT row in its doc, which holds from the clear that
 		// precedes a spawn until the spawn's line is written.
 		idle := (status == "idle" || status == "done") && len(unitLines(par)) == 0 && !handoff
 		if idle && hd["doc"] != "" {
+			// A hold row's loop waits on its <who>, not the developer.
 			nx, _ := nextUnits(par, hd["doc"])
-			idle = !slices.ContainsFunc(nx, func(n string) bool { return strings.HasPrefix(n, "NEXT ") })
+			idle = !slices.ContainsFunc(nx, func(n string) bool { return strings.HasPrefix(n, "NEXT ") || strings.HasPrefix(n, "AWAIT ") })
 		}
 		// READY: every repo the loop changed has its pull request open or
 		// merged, one open at least, and not every head already reported, with
-		// the session idle (F30). R.4 (F33): a repo with no pull request whose
+		// the session idle. A repo with no pull request whose
 		// run/<run> holds nothing beyond origin/main is one the loop did not
 		// change (loops.md §5 step 2), as teardown reads it.
 		var parts, keys, heads []string
@@ -873,12 +879,17 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 			}
 			slug, ok := originSlugOf(paths[i])
 			if !ok {
-				return fmt.Sprintf("ERROR %s: no origin URL at %s", d, paths[i]), exitFail, ""
+				return fmt.Sprintf("ERROR %s: no origin URL at %s", d, paths[i]), exitFail
 			}
 			out, err := ghPRs(slug, run)
 			if err != nil {
-				return fmt.Sprintf("ERROR %s: %s", d, strings.TrimSpace(string(out))), exitFail, ""
+				if netFault("gh " + slug) {
+					whole, allIdle = false, false
+					break
+				}
+				return fmt.Sprintf("ERROR %s: %s (failing for %s)", d, strings.TrimSpace(string(out)), netSpan), exitFail
 			}
+			delete(netFails, "gh "+slug)
 			var prs []struct {
 				Number int
 				State  string
@@ -909,45 +920,57 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 				p.Head = ""
 			}
 			parts = append(parts, fmt.Sprintf("%s#%d@%s", d, p.Number, h))
-			keys = append(keys, fmt.Sprintf("ready:%s#%d@%s", d, p.Number, h))
+			key := fmt.Sprintf("ready:%s#%d@%s", d, p.Number, h)
+			// a head past the reported one by work/ files alone (a log
+			// commit) is no new READY: its key is taken as reported.
+			pre := fmt.Sprintf("ready:%s#%d@", d, p.Number)
+			if j := slices.IndexFunc(seen, func(s string) bool { return strings.HasPrefix(s, pre) }); p.State == "OPEN" && !has(key) && j >= 0 && logOnly(paths[i], strings.TrimPrefix(seen[j], pre), p.Head) {
+				seen = append(seen, key)
+				setLoopSeen(root, run, seen)
+			}
+			keys = append(keys, key)
 			heads = append(heads, p.Head)
 		}
 		if whole && open == 0 && len(parts) > 0 {
+			if !quiet {
+				return mark("MERGED "+run, "defer:merged:"+run)
+			}
 			return mark("MERGED "+run, "merged:"+run)
 		}
-		// The READY reported last, saved with its pull requests' heads, so it
-		// comes again only while each stands as reported.
-		rf := filepath.Join(root, "work", "scratch", "ready-"+run+".md")
-		sig := strings.Join(keys, ",") + " " + strings.Join(heads, ",")
-		if whole && open > 0 && !slices.ContainsFunc(keys, func(k string) bool { return !has(k) }) {
+		// A READY told beside a unit of this checkout live (defer:<key>) is
+		// told once more when none is: the merge unit's start waits for that.
+		told := func(k string) bool { return has(k) || !quiet && has("defer:"+k) }
+		if whole && open > 0 && !slices.ContainsFunc(keys, func(k string) bool { return !told(k) }) {
 			whole, merging = false, true // reported: it waits on the conductor's merge, not the developer
-			if b, err := os.ReadFile(rf); err == nil {
-				if s, ev, _ := strings.Cut(string(b), "\n"); s == sig {
-					stand(ev)
-				}
-			}
 		}
 		if whole && open > 0 {
 			var vs []string
 			for i, h := range heads {
 				v, err := "merged", error(nil)
 				if h != "" {
-					if v, err = mergeTree(paths[i], h); err != nil {
-						return fmt.Sprintf("ERROR %s: %v", l.rels[i], err), exitFail, ""
+					v, err = mergeTree(paths[i], h)
+					if err != nil && strings.HasPrefix(err.Error(), "git fetch") && netFault("fetch "+paths[i]) {
+						return "", exitOK // not reported: the next pass fetches again
 					}
+					if err != nil {
+						return fmt.Sprintf("ERROR %s: %v", l.rels[i], err), exitFail
+					}
+					delete(netFails, "fetch "+paths[i])
 				}
 				vs = append(vs, l.rels[i]+"="+v)
 			}
-			rd := fmt.Sprintf("READY %s %s merge-tree %s", run, strings.Join(parts, " "), strings.Join(vs, " "))
-			os.WriteFile(rf, []byte(sig+"\n"+rd), 0o644)
-			return mark(rd, keys...)
+			if !quiet {
+				for i, k := range keys {
+					keys[i] = "defer:" + k
+				}
+			}
+			return mark(fmt.Sprintf("READY %s %s merge-tree %s", run, strings.Join(parts, " "), strings.Join(vs, " ")), keys...)
 		}
 		if !live {
 			allIdle = false
 			if !has("gone:" + name) {
 				return mark(fmt.Sprintf("GONE %s %s", run, name), "gone:"+name)
 			}
-			stand(fmt.Sprintf("GONE %s %s", run, name))
 			continue
 		}
 		drop("gone:")
@@ -958,15 +981,13 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 				setLoopSeen(root, run, seen)
 			case !has("blocked:" + name):
 				return mark(fmt.Sprintf("BLOCKED %s %s", run, name), "blocked:"+name)
-			default:
-				stand(fmt.Sprintf("BLOCKED %s %s", run, name))
 			}
 		} else {
 			drop("blk:")
 			drop("blocked:")
 		}
-		// F54: idle beside its own background taco wait (F19), the loop's
-		// session waits on no developer. R.1 (F21): nor the architect, before
+		// Idle beside its own background taco wait, the loop's
+		// session waits on no developer; nor the architect, before
 		// any header, beside its own background agent or task.
 		sid := hd["sid"]
 		if !sessionID.MatchString(sid) {
@@ -974,12 +995,11 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 		}
 		if !idle || merging || asking || sessionRE.MatchString(sid) && lastStop(logPath(e, par, sid)).bg() {
 			allIdle = false
-			drop("wait:")
 			continue
 		}
 		why := "question-or-stop"
 		if b, err := os.ReadFile(filepath.Join(par, "work", "plans", run+"-implementation.md")); err != nil || strings.Contains(string(b), "signed-off: pending") {
-			// R.1 (F21): a delegated sign-off is its architect's, unless its
+			// A delegated sign-off is its architect's, unless its
 			// last stop was a declared needs-human: a question for the developer.
 			g, _ := os.ReadFile(filepath.Join(par, "work", "scratch", "stop-gate.log"))
 			asked := strings.Contains(lastNonEmpty(string(g)), " exempt: needs-human ")
@@ -988,27 +1008,40 @@ func loopEvent(e *env, root string, quiet bool) (ev string, code int, again stri
 				why = "sign-off"
 			case !asked:
 				allIdle = false
-				drop("wait:")
 				continue
 			}
 		}
-		fresh = fresh || !has("wait:"+name)
-		waits = append(waits, waiting{run, name, seen})
 		says = append(says, run+" "+name+" "+why)
 	}
-	if !allIdle || !quiet || !fresh {
-		return "", exitOK, again
+	// told once per set of loops and reasons; a loop that works and
+	// settles back to the same wait is the same set.
+	ev = "ALLWAIT " + strings.Join(says, "; ")
+	af := filepath.Join(root, "work", "scratch", "allwait.md")
+	allwaitStands = allIdle && quiet
+	if b, _ := os.ReadFile(af); !allIdle || !quiet || string(b) == ev {
+		return "", exitOK
 	}
-	for _, w := range waits {
-		if !slices.Contains(w.seen, "wait:"+w.name) {
-			setLoopSeen(root, w.run, append(w.seen, "wait:"+w.name))
+	os.WriteFile(af, []byte(ev), 0o644)
+	return ev, exitOK
+}
+
+// logOnly is head new past old touching work/ files alone in checkout dir: a
+// log commit, no new READY. A sha it cannot read is not.
+func logOnly(dir, old, new string) bool {
+	out, err := exec.Command("git", "-C", dir, "diff", "--name-only", old, new).Output()
+	if err != nil {
+		return false
+	}
+	for _, f := range lines(string(out)) {
+		if f != "" && !strings.HasPrefix(f, "work/") {
+			return false
 		}
 	}
-	return "ALLWAIT " + strings.Join(says, "; "), exitOK, again
+	return true
 }
 
 // sidOf is the session id of the newest taco log under root's log folder
-// whose herdr SessionStart names agent name, "" when none does (R.1, F21:
+// whose herdr SessionStart names agent name, "" when none does (
 // a loop's architect runs before any header holds its sid).
 func sidOf(e *env, root, name string) string {
 	lp := logPath(e, root, "")
@@ -1044,8 +1077,10 @@ func sidOf(e *env, root, name string) string {
 // signoffDelegated reports whether the build order at bo delegates run's
 // sign-off to its architect: its How to use section, or run's brief, says
 // sign-off is delegated (architect SKILL §2): one sentence names sign-off and
-// a delegation with no negation in it, so "nothing here delegates it" (P.1:
-// fix3's own build order) is the developer's sign-off, not the architect's.
+// a delegation in a clause with no negation in it, so "nothing here delegates
+// it" (a build order that keeps the developer's sign-off) is not a
+// delegation, while "sign-off is delegated, so the developer is not asked"
+// is. An abbreviation such as "e.g." ends no sentence.
 func signoffDelegated(bo, run string) bool {
 	b, err := os.ReadFile(bo)
 	if err != nil {
@@ -1053,9 +1088,14 @@ func signoffDelegated(bo, run string) bool {
 	}
 	text := string(b)
 	says := func(s string) bool {
-		for _, t := range sentence.Split(strings.ToLower(s), -1) {
-			if strings.Contains(t, "delegat") && !negated.MatchString(t) && (strings.Contains(t, "sign-off") || strings.Contains(t, "sign off") || strings.Contains(t, "signed off")) {
-				return true
+		for _, t := range sentence.Split(abbrev.ReplaceAllString(strings.ToLower(s), "$1"), -1) {
+			if !strings.Contains(t, "sign-off") && !strings.Contains(t, "sign off") && !strings.Contains(t, "signed off") {
+				continue
+			}
+			for _, c := range clauseEnd.Split(t, -1) {
+				if strings.Contains(c, "delegat") && !negated.MatchString(c) {
+					return true
+				}
 			}
 		}
 		return false
@@ -1077,7 +1117,7 @@ func signoffDelegated(bo, run string) bool {
 	return says(briefOf(text, run, ""))
 }
 
-// ghSeen keeps each gh answer for ghFor in the process (F84): an idle loop's
+// ghSeen keeps each gh answer for ghFor in the process: an idle loop's
 // pass costs no call while its answer is that fresh.
 var ghSeen = map[string]ghAnswer{}
 
@@ -1088,13 +1128,42 @@ type ghAnswer struct {
 
 const ghFor = 30 * time.Second
 
+// netFails is when each network read (gh's for a repo, git fetch's in a
+// checkout) began failing: a fault younger than netSpan skips the loop
+// for this pass, and only one that has failed that long is the wait's ERROR.
+var netFails = map[string]time.Time{}
+
+const netSpan = 10 * time.Minute
+
+var netPause = 2 * time.Second // between a read and its retry within the pass
+
+// netFault records a failed read under key and reports whether it is still
+// inside netSpan; the caller deletes key on a success.
+func netFault(key string) bool {
+	t, ok := netFails[key]
+	if !ok {
+		t = time.Now()
+		netFails[key] = t
+	}
+	return time.Since(t) < netSpan
+}
+
 // ghPRs is gh's pull requests of run/<run> into main at slug, kept for ghFor.
 func ghPRs(slug, run string) ([]byte, error) {
 	k := slug + " " + run
 	if a, ok := ghSeen[k]; ok && time.Since(a.at) < ghFor {
 		return a.out, nil
 	}
-	out, err := exec.Command("gh", "pr", "list", "--repo", slug, "--base", "main", "--head", "run/"+run, "--state", "all", "--json", "number,state,headRefOid").CombinedOutput()
+	var out []byte
+	var err error
+	for try := 0; try < 2; try++ { // once more within the pass
+		if try > 0 {
+			time.Sleep(netPause)
+		}
+		if out, err = exec.Command("gh", "pr", "list", "--repo", slug, "--base", "main", "--head", "run/"+run, "--state", "all", "--json", "number,state,headRefOid").CombinedOutput(); err == nil {
+			break
+		}
+	}
 	if err == nil {
 		ghSeen[k] = ghAnswer{time.Now(), out}
 	}
@@ -1104,10 +1173,15 @@ func ghPRs(slug, run string) ([]byte, error) {
 // mergeTree is git merge-tree's read-only verdict on merging head into
 // origin/main in checkout dir: clean, or the conflicted paths.
 func mergeTree(dir, head string) (string, error) {
-	if out, err := exec.Command("git", "-C", dir, "fetch", "-q", "origin").CombinedOutput(); err != nil {
+	out, err := exec.Command("git", "-C", dir, "fetch", "-q", "origin").CombinedOutput()
+	if err != nil { // once more within the pass
+		time.Sleep(netPause)
+		out, err = exec.Command("git", "-C", dir, "fetch", "-q", "origin").CombinedOutput()
+	}
+	if err != nil {
 		return "", fmt.Errorf("git fetch origin: %s", strings.TrimSpace(string(out)))
 	}
-	out, err := exec.Command("git", "-C", dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "origin/main", head).Output()
+	out, err = exec.Command("git", "-C", dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "origin/main", head).Output()
 	if err == nil {
 		return "clean", nil
 	}
@@ -1125,7 +1199,7 @@ const maxLoops = 3
 // startable whose brief is not serial-only, while fewer than three loops
 // run, conducted by cond; ok is false on a failed start, its ERROR printed.
 func startNextLoop(e *env, root, cond string) bool {
-	if homeBranch(root) != "main" || len(loopLines(root)) >= maxLoops { // F84: a loop's own checkout starts none
+	if homeBranch(root) != "main" || len(loopLines(root)) >= maxLoops { // a loop's own checkout starts none
 		return true
 	}
 	rs, msg := nextRuns(root)
@@ -1159,7 +1233,7 @@ func startNextLoop(e *env, root, cond string) bool {
 			}
 		}
 		if code != exitOK && strings.Contains(buf.String(), errHeld) {
-			return true // R.5: a merge hold taken since this pass read none
+			return true // a merge hold taken since this pass read none
 		}
 		if code != exitOK {
 			fmt.Fprintf(e.stdout, "ERROR start-loop %s: %s\n", run, lastNonEmpty(buf.String()))

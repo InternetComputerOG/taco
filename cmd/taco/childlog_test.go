@@ -25,7 +25,7 @@ const childSettings = `{
   "hooks": {
     "PreToolUse": [
       {"matcher": "Read|Grep|Glob", "hooks": [{"type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.cursor/hooks/adapt-hook.sh\" \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/deny-outside-root.sh\" --event PreToolUse"}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.cursor/hooks/adapt-hook.sh\" \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/guard-shell.sh\" --event PreToolUse"}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.cursor/hooks/adapt-hook.sh\" \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/shell-check.sh\" --event PreToolUse"}]}
     ],
     "PostToolUse": [
       {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.cursor/hooks/adapt-hook.sh\" \"${CLAUDE_PROJECT_DIR}/.cursor/hooks/format.sh\" --event PostToolUse"}]}
@@ -127,7 +127,7 @@ func TestChildOwnHarnessReplay(t *testing.T) {
 	gitT(t, child, "add", "-A")
 	gitT(t, child, "commit", "-q", "-m", "base")
 	withOrigin(t, child)
-	sf := withOrigin(t, spawnFixture(t, base, "spawnfix", `{"children": {"child": "../childfix"}, "child_harness": {"child": {"entry": "/ready", "kickoff_dir": ".cursor/plans"}}}`))
+	sf := withOrigin(t, spawnFixture(t, base, "spawnfix", `{"children": {"child": "../childfix"}, "child_harness": {"child": {"entry": "/ready", "kickoff_dir": ".cursor/plans", "board": "true"}}}`))
 	write(t, filepath.Join(child, ".cursor", "plans", "kickoff-B.R.z4.md"), "k\n", 0o644)
 	write(t, filepath.Join(child, ".cursor", "plans", "kickoff-B.K25.md"), "k\n", 0o644)
 	porcelain := gitT(t, child, "status", "--porcelain")
@@ -139,8 +139,8 @@ func TestChildOwnHarnessReplay(t *testing.T) {
 		t.Fatalf("B.R.z4 spawn: %d %q", code, out)
 	}
 	rt := next(startArgs(t, s), "--settings")
-	if !strings.Contains(rt, `"taco hook log"`) || strings.Contains(rt, "guard-") || strings.Contains(rt, "stop-gate") || strings.Contains(rt, "baseline") {
-		t.Errorf("a non-binding child's --settings: the observe-only log hook, no guard, no gate: %s", rt)
+	if !strings.Contains(rt, `"taco hook log"`) || strings.Contains(rt, "guard-") || !strings.Contains(rt, `"taco hook stop-gate"`) || strings.Contains(rt, "baseline") {
+		t.Errorf("a non-binding child's --settings: the log hook and the Stop gate, no guard: %s", rt)
 	}
 	u := unitLine(sf, "B.R.z4")
 	if u == nil || u[3] != rz || u[4] != "childfix" {
@@ -201,12 +201,12 @@ func TestChildOwnHarnessReplay(t *testing.T) {
 	}
 	deliver(t, child, rt, k, "PostToolUse", with(bash("node .cursor/scripts/probe.mjs", "toolu_a1", false), "agent_id", "a1", "agent_type", "general-purpose"))
 	deliver(t, child, rt, k, "SubagentStop", map[string]any{"agent_id": "a1", "agent_type": "general-purpose", "background_tasks": []any{}})
-	if reviewerRan(e, u[4], k) {
+	if reviewerRan(e, u[4], k, u[5]) {
 		t.Errorf("OPEN-r3.8: a review counted before the verifier ran")
 	}
 	deliver(t, child, rt, k, "SubagentStart", map[string]any{"agent_id": "v1", "agent_type": "verifier"})
 	deliver(t, child, rt, k, "SubagentStop", map[string]any{"agent_id": "v1", "agent_type": "verifier", "background_tasks": []any{}})
-	if !reviewerRan(e, u[4], k) {
+	if !reviewerRan(e, u[4], k, u[5]) {
 		t.Errorf("OPEN-r3.8: taco exit's review check does not see the child's verifier (F104)")
 	}
 

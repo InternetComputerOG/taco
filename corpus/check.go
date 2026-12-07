@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// NotCitations is the full list of what the citation check never reports
-// (I100); docspec.citation-grammar points here.
+// NotCitations is the full list of what the citation check never reports, in
+// one place; docspec.citation-grammar points here.
 const NotCitations = `A citation starts with a doc key: the key= of docs/toc.md's head block or of
 a document it lists. Span ids, item anchors and keyed rows (span#key) resolve
 against docs/spec-lock.json; docs/decisions.md is history, so a retired id
@@ -214,9 +214,41 @@ func headingsOf(path string) map[string]bool {
 	return out
 }
 
+// quotedHeadingRE is a heading cited by its quoted text in a named file:
+// `REFERENCE.md` section "User settings", or REFERENCE.md § "User settings".
+var quotedHeadingRE = regexp.MustCompile("([A-Za-z0-9_./-]+\\.md)`?\\s+(?:section|§)\\s+[\"“]([^\"”]+)[\"”]")
+
+// headingTexts is the heading texts of file, read beside the citing file and
+// then from root, a leading section ordinal also dropped; false when neither
+// exists, as a citation of a file outside the project is not checked.
+func headingTexts(root, citing, file string) (map[string]bool, bool) {
+	text, err := ReadText(filepath.Join(filepath.Dir(citing), file))
+	if err != nil {
+		if text, err = ReadText(filepath.Join(root, file)); err != nil {
+			return nil, false
+		}
+	}
+	out := map[string]bool{}
+	fenced := false
+	for _, ln := range splitLines(text) {
+		if strings.HasPrefix(lstrip(ln), "```") {
+			fenced = !fenced
+			continue
+		}
+		if h := strings.TrimLeft(ln, "#"); !fenced && len(h) < len(ln) && strings.HasPrefix(h, " ") {
+			h = strings.TrimSpace(h)
+			out[h] = true
+			if m := ordHeadingRE.FindStringSubmatch("## " + h + " "); m != nil {
+				out[strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(h, m[1]), "."))] = true
+			}
+		}
+	}
+	return out, true
+}
+
 // Citations resolves every citation in the corpus and in extras (paths
 // relative to root; a missing one is skipped) against the lock
-// (check-xrefs.sh, I101, I102). A dangling mirrors= is the gates' (I103).
+// (check-xrefs.sh's successor). A dangling mirrors= is the gates', reported once.
 func Citations(root string, extras []string) Check {
 	var c Check
 	lock, err := LoadLock(root)
@@ -253,6 +285,15 @@ func Citations(root string, extras []string) Check {
 		}
 		for _, pl := range ProseLines(text) {
 			where := fmt.Sprintf("%s:%d", rel(root, path), pl.N)
+			// decisions.md is dated history: a heading it quotes may since have moved.
+			for _, m := range quotedHeadingRE.FindAllStringSubmatch(pl.Text, -1) {
+				if filepath.Base(path) == "decisions.md" {
+					break
+				}
+				if file, ok := headingTexts(root, path, m[1]); ok && !file[strings.TrimSpace(m[2])] {
+					c.fail(where, fmt.Sprintf("quoted heading %q is no heading in %s", m[2], m[1]))
+				}
+			}
 			for _, t := range CitationTokens(rx, pl.Text) {
 				n++
 				base, _, keyed := strings.Cut(t.Text, "#")
@@ -409,7 +450,7 @@ var (
 	h3RE        = re(`^###\s+\S`)
 	h3OrdinalRE = re(`^###\s+(\d+(?:\.\d+)*)\.?\s`)
 	classes     = map[string]bool{"catalog": true, "reference": true, "guideline": true, "mechanics": true, "glossary": true, "index": true}
-	// I107: defers and glossary are optional.
+	// defers and glossary are optional: a doc may have neither.
 	requiredHead = []string{"key", "class", "owns", "wins"}
 	citingGlobs  = []string{"docs/*.md", "CLAUDE.md", "README.md", ".claude/*.md", ".claude/rules/*.md",
 		".claude/skills/*/*.md", ".claude/skills/*/references/*.md", "work/*.md"}
@@ -437,7 +478,7 @@ func ordinalsCitedOutside(root, target string) map[string]bool {
 func words(s string) int { return len(strings.FieldsFunc(s, isSpace)) }
 
 // Gates runs the form gates of docspec.gates over the files docs/toc.md
-// lists (check-doc-form.sh less Protected structure: I106–I111).
+// lists (check-doc-form.sh less Protected structure, which nothing reads).
 func Gates(root string) Check {
 	var c Check
 	files := CorpusFiles(root, false)
@@ -607,7 +648,7 @@ func Gates(root string) Check {
 					c.fail(where, fmt.Sprintf("%s: n names `%s`, not an invariant on CLAUDE.md's Invariants line", s.ID, nm))
 				}
 			}
-			// Mirror currency: the one report of a dangling mirror (I103).
+			// Mirror currency: the one report of a dangling mirror.
 			recorded := x.spans.obj(s.ID).obj("mirrors_hash")
 			for _, t := range mirrors {
 				var current any

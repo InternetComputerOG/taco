@@ -15,7 +15,11 @@ import (
 // <state>/renames, and runs
 // <state>/on-prompt <name> on any other prompt when it is executable. While <state>/trust
 // (holding the pane cwd) exists, the pane shows the folder-trust dialog. `pane get` reads
-// pane-<pane> ("<workspace> <cwd> <agent|-> <status>"), which `pane close` deletes. `status --json`
+// pane-<pane> ("<workspace> <cwd> <agent|-> <status>"), which `pane close` deletes with
+// the pane's live agents (it fails while <state>/close-fail exists, and
+// writes <state>/pid-at-close, running or exited, while <state>/pid exists); `pane
+// process-info` gives the last start's sid and <state>/pid; `pane run` logs its
+// command line to <state>/runs. `status --json`
 // reads <state>/client-version and server-version (0.9.1 each when absent), a
 // null server while <state>/server-null exists (A6), and fails unparsed while
 // <state>/status-bad exists. It returns the state folder; HERDR_WORKSPACE_ID is w1.
@@ -37,7 +41,7 @@ const stubHerdrScript = `#!/usr/bin/env bash
 S=$LOOPSTATE
 nf() { echo "{\"error\":{\"code\":\"agent_not_found\",\"message\":\"agent target $1 not found\"}}"; exit 1; }
 case "$1 $2" in
-  "agent get") [ -f "$S/live/$3" ] || nf "$3"; read -r w p c < "$S/live/$3"
+  "agent get") [ -f "$S/get-fail-$3" ] && { echo '{"error":{"code":"server_busy"}}'; exit 1; }; [ -f "$S/live/$3" ] || nf "$3"; read -r w p c < "$S/live/$3"
     echo "{\"result\":{\"agent\":{\"name\":\"$3\",\"workspace_id\":\"$w\",\"pane_id\":\"$p\",\"cwd\":\"${c:-}\",\"agent_status\":\"$(cat "$S/status-$3" 2>/dev/null || echo idle)\"}}}" ;;
   "tab create") printf '%s\n' "$@" > "$S/tab.args"; [ "$3" = --workspace ] && echo "$4" > "$S/tab.ws"
     [ "$5" = --cwd ] && echo "$6" > "$S/tab.cwd"
@@ -66,7 +70,7 @@ case "$1 $2" in
     echo "$c $p" > "$S/wt.wL"; echo '{"result":{"workspace":{"workspace_id":"wL"}}}' ;;
   "worktree list") read -r c p < "$S/wt.wL" 2>/dev/null
     echo "{\"result\":{\"worktrees\":[{\"path\":\"${p:-}\",\"open_workspace_id\":\"wL\"}]}}" ;;
-  "worktree remove") read -r c p < "$S/wt.wL" || exit 1; git -C "$c" worktree remove "$p" >&2 || exit 1; rm -f "$S/wt.wL" ;;
+  "worktree remove") read -r c p < "$S/wt.wL" || { echo '{"error":{"code":"workspace_not_found"}}'; exit 1; };git -C "$c" worktree remove "$p" >&2 || exit 1; rm -f "$S/wt.wL" ;;
   "pane read") if [ -f "$S/box-late" ] && [ ! -f "$S/trust" ]; then n=$(cat "$S/box-late")
       if [ "$n" -gt 0 ]; then echo $((n-1)) > "$S/box-late"; printf 'p4 main \342\235\257 claude --name x\n'; exit 0; fi
       [ -f "$S/stall" ] || { printf '\342\224\200\342\224\200\342\224\200 x \342\224\200\n\342\235\257 Try "x"\n\342\224\200\342\224\200\n'; exit 0; }; fi
@@ -91,9 +95,15 @@ case "$1 $2" in
   "agent wait") [ -f "$S/live/$3" ] || nf "$3"; [ "$(cat "$S/status-$3" 2>/dev/null)" = blocked ] && [[ " $* " == *" --until blocked "* ]] && exit 0; [[ " $* " == *" --until idle "* ]] && [ ! -f "$S/trust" ] && exit 0
     [ -f "$S/dialog" ] || [ -f "$S/submitted" ] && exit 0
     echo '{"error":{"code":"timeout"}}'; exit 1 ;;
-  "pane close") echo "$3" >> "$S/closed"; rm -f "$S/pane-$3"
-    # a review architect goes with its pane
-    for f in "$S"/live/*-architect-r*; do [ -f "$f" ] || continue; read -r w p c < "$f"; [ "$p" = "$3" ] && rm -f "$f"; done; exit 0 ;;
+  "pane close") [ -f "$S/close-fail" ] && { echo '{"error":{"code":"server_error"}}'; exit 1; }
+    [ -f "$S/pid" ] && { kill -0 "$(cat "$S/pid")" 2>/dev/null && echo running || echo exited; } > "$S/pid-at-close"
+    echo "$3" >> "$S/closed"; rm -f "$S/pane-$3"
+    # a session goes with its pane
+    for f in "$S"/live/*; do [ -f "$f" ] || continue; read -r w p c < "$f"; [ "$p" = "$3" ] && rm -f "$f"; done; exit 0 ;;
+  "pane run") printf '%s\n' "$4" >> "$S/runs"; exit 0 ;; # a headless start's line, typed into the pane
+  "pane process-info") # the last start's sid, as its claude argv holds it
+    sid=$(grep -A1 -x -e --session-id -e --resume "$S/start.args" 2>/dev/null | tail -n1)
+    echo "{\"result\":{\"process_info\":{\"foreground_processes\":[{\"argv\":[\"claude\",\"--session-id\",\"$sid\"],\"pid\":$(cat "$S/pid" 2>/dev/null || echo 0)}]}}}" ;;
   "status --json") [ -f "$S/status-bad" ] && { echo "error: unknown command status"; exit 2; }
     sv="\"$(cat "$S/server-version" 2>/dev/null || echo 0.9.1)\""; [ -f "$S/server-null" ] && sv=null
     echo "{\"client\":{\"version\":\"$(cat "$S/client-version" 2>/dev/null || echo 0.9.1)\"},\"server\":{\"version\":$sv}}" ;;

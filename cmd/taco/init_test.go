@@ -26,8 +26,7 @@ import (
 const fixtureSettings = `{
   "permissions": {"defaultMode": "auto", "deny": [], "allow": ["Bash(git:*)", "Bash(taco:*)"]},
   "hooks": {
-    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "taco hook guard-shell || exit 2"}]},
-      {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "taco hook guard-writes || exit 2"}]}],
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "taco hook stop-gate", "timeout": 120}]}]
   },
   "autoMemoryEnabled": false,
@@ -438,7 +437,7 @@ func TestInitExistingRepo(t *testing.T) { // E101
   "autoMemoryEnabled": false,
   "permissions": {"defaultMode": "auto", "allow": ["Bash(git:*)", "Bash(taco:*)", "Bash(make test)"], "deny": ["Read(.secrets)", "Edit(.secrets)"]},
   "hooks": {
-    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "taco hook guard-shell || exit 2"}]}, {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "taco hook guard-writes || exit 2"}]}],
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "taco hook stop-gate", "timeout": 120}]}, {"hooks": [{"type": "command", "command": "sh old-stop.sh && echo <done>"}]}]
   },
   "enableAllProjectMcpServers": false,
@@ -512,10 +511,10 @@ func TestInitInstallContract(t *testing.T) { // E104
 		t.Fatal("an uncommitted edit shipped")
 	}
 	absent(t, d, ".claude/untracked.md")
-	// secret_loads and UC2b's own keys: a project's own project.json is kept
+	// UC2b's own keys: a project's own project.json is kept
 	// byte for byte, so nothing of the harness's own fixtures enters it.
 	own := repo(t, filepath.Join(t.TempDir(), "own"), "main")
-	pj := `{"prefix": "os", "stages": [], "format": [], "build_order": "work/v0.0.1-build-order.md", "secret_loads": ["(npx )?wrangler secret bulk [A-Za-z0-9_./-]+"], "children": {"web": "../web", "api": "../api"}, "child_harness": {"web": {"entry": "/ready", "kickoff_dir": ".cursor/plans"}}, "sessions": {"common": {"model": "mine", "effort": "low", "mode": "auto", "use": "mine"}}}` + "\n"
+	pj := `{"prefix": "os", "stages": [], "format": [], "build_order": "work/v0.0.1-build-order.md", "children": {"web": "../web", "api": "../api"}, "child_harness": {"web": {"entry": "/ready", "kickoff_dir": ".cursor/plans", "board": "true"}}, "sessions": {"common": {"model": "mine", "effort": "low", "mode": "auto", "use": "mine"}}}` + "\n"
 	write(t, filepath.Join(own, projectJSON), pj, 0o644)
 	installed(t, sha, own, "--from", h)
 	if read(t, filepath.Join(own, projectJSON)) != pj {
@@ -767,7 +766,7 @@ func TestInitSettingsHooks(t *testing.T) { // E108
 	write(t, filepath.Join(hk, settingsPath), `{"hooks": {"PostToolUse": [`+mark+`], "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "sh mine.sh || exit 2"}]}]}}`, 0o644)
 	commitAll(t, hk)
 	want := jsonOf(t, `{
-  "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "taco hook guard-shell || exit 2"}]}, {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "taco hook guard-writes || exit 2"}]}, {"matcher": "Bash", "hooks": [{"type": "command", "command": "sh mine.sh || exit 2"}]}],
+  "PreToolUse": [{"hooks": [{"type": "command", "command": "taco hook log", "async": true}]}, {"matcher": "Bash", "hooks": [{"type": "command", "command": "sh mine.sh || exit 2"}]}],
   "PostToolUse": [`+mark+`],
   "Stop": [{"hooks": [{"type": "command", "command": "taco hook stop-gate", "timeout": 120}]}]
 }`)

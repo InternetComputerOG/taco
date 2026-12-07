@@ -1,18 +1,25 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/InternetComputerOG/taco/corpus"
 )
 
 // The board cases of ../harness-parent work/research/cliboard-port.md §1
-// (E90's verify.sh cases), each named by its suite line.
+// (the old verify.sh cases), each named by its suite line.
 
 // verifyFixture is checkFixture with the given stages, committed (D12).
 func verifyFixture(t *testing.T, stages string) string {
@@ -61,13 +68,13 @@ func TestVerifyGreenAndRunID(t *testing.T) {
 		t.Fatalf("781 green on the fixture, its line alone: exit %d, %q", code, out)
 	}
 	if got, want := runTree(t, out), gitT(t, root, "rev-parse", "HEAD^{tree}")[:12]; got != want {
-		t.Errorf("784 F10: the run id ends in the tree the board ran on: %s, want %s", got, want)
+		t.Errorf("784 the run id ends in the tree the board ran on: %s, want %s", got, want)
 	}
 	write(t, filepath.Join(root, "f10.txt"), "", 0o644)
 	_, out2 := verify(t, root, "--fast")
 	gitT(t, root, "add", "-A")
 	if got, want := runTree(t, out2), gitT(t, root, "write-tree")[:12]; got != want || got == runTree(t, out) {
-		t.Errorf("787 F10: and a file not yet committed is in it (as git add -A stages it): %s, want %s", got, want)
+		t.Errorf("787 and a file not yet committed is in it (as git add -A stages it): %s, want %s", got, want)
 	}
 	if strings.Contains(out, "corpus") {
 		t.Errorf("791 no corpus row without the module: %q", out)
@@ -176,12 +183,12 @@ func TestVerifyProjectStages(t *testing.T) {
 	if code, out := verify(t, root, "--fast"); code != exitOK || !strings.HasPrefix(out, "OK verify stages=1 ") {
 		t.Errorf("822 --fast runs no project stage: exit %d, %q", code, out)
 	}
-	if code, out := verify(t, verifyFixture(t, `[{"name": "lint", "fast": true, "run": "echo lint SKIP none"}]`)); code != exitOK || !strings.HasPrefix(out, "lint SKIP none\nOK verify stages=2 ") {
-		t.Errorf("E50 SKIP prints even on green: exit %d, %q", code, out)
+	if code, out := verify(t, verifyFixture(t, `[{"name": "lint", "fast": true, "run": "echo lint SKIP none"}]`)); code != exitIncomplete || !regexp.MustCompile(`^lint SKIP none\nSKIP verify lint: .* run=\S+\n$`).MatchString(out) {
+		t.Errorf("a SKIP stage on an otherwise green board ends SKIP, not OK: exit %d, %q", code, out)
 	}
 }
 
-// F29: a red run's log is kept under its run id and named on every FAIL
+// A red run's log is kept under its run id and named on every FAIL
 // line; the excerpt carries the output's tail (unittest's assertion and
 // summary) as well as its head; a later green run leaves that log alone.
 func TestVerifyRedLog(t *testing.T) {
@@ -274,7 +281,7 @@ func TestVerifyHarnessRed(t *testing.T) {
 	root := verifyFixture(t, `[]`)
 	setJSON(t, root, settingsRel, "enableAllProjectMcpServers", "true")
 	if code, out := verify(t, root, "--fast"); code != exitFail || !strings.HasPrefix(out, "harness FAIL .claude/settings.json: `enableAllProjectMcpServers` is true") {
-		t.Errorf("843 project MCP servers turn verify --fast red at harness (E70 is cut): exit %d, %q", code, out)
+		t.Errorf("843 project MCP servers turn verify --fast red at harness: exit %d, %q", code, out)
 	}
 }
 
@@ -307,7 +314,7 @@ func jsonString(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
-// F74: a second verify on an unchanged clean tree answers from the logged
+// A second verify on an unchanged clean tree answers from the logged
 // green run and names it; a changed child HEAD, --fresh or a dirty tree runs.
 func TestVerifyReuse(t *testing.T) {
 	root := verifyFixture(t, `[]`)
@@ -333,6 +340,164 @@ func TestVerifyReuse(t *testing.T) {
 	_, o1 := verify(t, root)
 	if _, out2 := verify(t, root); !ran(out2) || runID0(out2) == runID0(o1) {
 		t.Errorf("a dirty tree runs: %q", out2)
+	}
+}
+
+// A stage that prints SKIP has one meaning everywhere: not a pass and not red.
+// verify prints no OK line and exits 3; exit's reader finds no green run;
+// commit refuses the push and the Stop gate blocks.
+func TestVerifySkipIsNotGreen(t *testing.T) {
+	d := exitFix(t)
+	setJSON(t, d, projectJSON, "stages", `[{"name": "fix", "run": "echo 'fix SKIP no input'"}]`)
+	gitT(t, d, "commit", "-q", "-am", "T U.1: a skipping stage")
+	gitT(t, d, "push", "-q", "origin", "main")
+	code, out, _ := call(t, d, "verify")
+	if tree := treeKey(d); code == exitOK && loggedRun(d, tree[:12]) == "" {
+		t.Errorf("verify exits 0 (%q) on a SKIP stage, but exit's reader finds no green run on tree %s", strings.TrimSpace(out), tree[:12])
+	}
+	if code != exitIncomplete || strings.Contains(out, "OK verify") || !regexp.MustCompile(`\nSKIP verify fix: .* run=\S+\n$`).MatchString(out) {
+		t.Errorf("a SKIP board ends with its SKIP line and exit 3: exit %d, %q", code, out)
+	}
+	write(t, filepath.Join(d, "src", "b.txt"), "b\n", 0o644)
+	code, out, _ = call(t, d, "commit", "-m", "T U.1: b", "src/b.txt")
+	if code == exitOK || !strings.Contains(out, "FAIL board: SKIP verify fix") || !strings.Contains(out, "not pushed") {
+		t.Errorf("commit reads a SKIP board as not green: exit %d, %q", code, out)
+	}
+	g := verifyFixture(t, `[{"name": "fix", "fast": true, "run": "echo 'fix SKIP no input'"}]`)
+	if o := stop(t, g, stopIn("s1")); o["decision"] != "block" || !strings.Contains(fmt.Sprint(o["reason"]), "fix SKIP no input") {
+		t.Errorf("the Stop gate reads a SKIP board as not green: %v", o)
+	}
+}
+
+// timedWriter records when its first byte arrived.
+type timedWriter struct {
+	mu sync.Mutex
+	at time.Time
+	b  bytes.Buffer
+}
+
+func (w *timedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.at.IsZero() {
+		w.at = time.Now()
+	}
+	return w.b.Write(p)
+}
+
+func (w *timedWriter) read() (time.Time, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.at, w.b.String()
+}
+
+func holdFlock(t *testing.T, path string) *os.File {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// A board that waits on verify.lock says so at once, keeps waiting, and runs
+// when the lock comes free; its default wait ends inside Claude Code's 120 s.
+func TestVerifyLockWaitSaysSo(t *testing.T) {
+	root := verifyFixture(t, `[{"name": "touch", "run": "touch ran"}]`)
+	lock := holdFlock(t, filepath.Join(root, "work", "scratch", "verify.lock"))
+	t.Setenv("VERIFY_LOCK_WAIT", "")
+	w := &timedWriter{}
+	done := make(chan int, 1)
+	start := time.Now()
+	go func() {
+		done <- run(&env{strings.NewReader(""), w, io.Discard, root, os.Getenv}, []string{"verify"})
+	}()
+	time.Sleep(1500 * time.Millisecond)
+	if at, said := w.read(); at.IsZero() || at.Sub(start) > time.Second || said != "WAIT verify: another run holds work/scratch/verify.lock; waiting up to 110s\n" {
+		t.Errorf("the board waited on verify.lock without saying so at once: first output at +%.1fs: %q", at.Sub(start).Seconds(), said)
+	}
+	lock.Close()
+	select {
+	case code := <-done:
+		_, out := w.read()
+		if _, err := os.Stat(filepath.Join(root, "ran")); code != exitOK || !strings.Contains(out, "\nOK verify stages=") || err != nil {
+			t.Errorf("the board kept waiting and ran once the lock was free: exit %d, %q", code, out)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the board did not run within 30 s of the lock coming free")
+	}
+}
+
+// A board killed mid-stage (a Bash tool's timeout, a TaskStop) takes its
+// stage's processes with it; else the stage runs on into the next board.
+func TestVerifyKilledBoardKillsItsStage(t *testing.T) {
+	if root := os.Getenv("VERIFY_KILLED_ROOT"); root != "" { // the board, in a process of its own
+		call(t, root, "verify", "--fresh")
+		return
+	}
+	root := verifyFixture(t, `[{"name":"slow","run":"sleep 30 & echo $! > stage.pid; wait"}]`)
+	board := exec.Command(os.Args[0], "-test.run=^TestVerifyKilledBoardKillsItsStage$", "-test.count=1")
+	board.Env = append(os.Environ(), "VERIFY_KILLED_ROOT="+root)
+	if err := board.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	for end := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		b, _ := os.ReadFile(filepath.Join(root, "stage.pid"))
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	if pid == 0 {
+		board.Process.Kill()
+		t.Fatal("the stage never started")
+	}
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	board.Process.Signal(syscall.SIGTERM)
+	board.Wait()
+	time.Sleep(500 * time.Millisecond)
+	if syscall.Kill(pid, 0) == nil {
+		t.Errorf("the board got SIGTERM and is gone, but its stage's process %d still runs", pid)
+	}
+}
+
+// Full boards across checkouts share a few machine-wide slots: with every slot
+// held a full board says it waits and runs nothing; a --fast board (the Stop
+// gate's) never waits on them, nor does a board inside another board's stage.
+func TestVerifyMachineSlots(t *testing.T) {
+	root := verifyFixture(t, `[{"name": "touch", "fast": true, "run": "touch ran"}]`)
+	t.Setenv("TACO_BOARD_SLOT", "")
+	dir := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "taco")
+	var held []*os.File
+	for i := range 16 {
+		held = append(held, holdFlock(t, filepath.Join(dir, fmt.Sprintf("board-slot-%d.lock", i))))
+	}
+	t.Setenv("VERIFY_LOCK_WAIT", "1")
+	w := &timedWriter{}
+	start := time.Now()
+	code := run(&env{strings.NewReader(""), w, io.Discard, root, os.Getenv}, []string{"verify", "--fresh"})
+	at, out := w.read()
+	if _, err := os.Stat(filepath.Join(root, "ran")); code != exitLocked || at.IsZero() || at.Sub(start) > time.Second || !regexp.MustCompile(`^WAIT verify: all \d+ board slots on this machine are held by other boards; waiting up to 1s\nFAIL verify: all \d+ board slots`).MatchString(out) || err == nil {
+		t.Errorf("a board with every machine slot held says it waits, then fails, running nothing: exit %d, %q", code, out)
+	}
+	t.Setenv("VERIFY_LOCK_WAIT", "")
+	start = time.Now()
+	if code, out := verify(t, root, "--fast"); code != exitOK || time.Since(start) > 10*time.Second || strings.Contains(out, "WAIT") {
+		t.Errorf("a --fast board takes no slot and never waits on them: exit %d after %.1fs, %q", code, time.Since(start).Seconds(), out)
+	}
+	t.Setenv("TACO_BOARD_SLOT", "1")
+	if code, out := verify(t, root, "--fresh"); code != exitOK || strings.Contains(out, "WAIT") {
+		t.Errorf("a board inside another board's stage takes no slot: exit %d, %q", code, out)
+	}
+	t.Setenv("TACO_BOARD_SLOT", "")
+	held[0].Close()
+	if code, out := verify(t, root, "--fresh"); code != exitOK || strings.Contains(out, "WAIT") {
+		t.Errorf("a free slot lets the board run: exit %d, %q", code, out)
 	}
 }
 

@@ -1,6 +1,5 @@
 // This file holds `taco check` (REFERENCE.md Board): the harness under .claude/ and
-// CLAUDE.md, ported from check-harness.sh with the audit's rows applied
-// (E54–E58, E60–E69, E71, E74, E75, E77; E59, E70, E72, E73 and E76 cut).
+// CLAUDE.md, ported from check-harness.sh with the audit's fixes applied.
 package main
 
 import (
@@ -21,14 +20,15 @@ import (
 
 const checkUsage = "check: check the harness under .claude/ and CLAUDE.md (caps, frontmatter, settings, bindings, project.json, ignore probes, citations); exit 0 OK, 1 findings, 2 usage"
 
-// caps: soft and hard line counts (E55).
+// caps: soft and hard line counts per file kind.
 var caps = map[string][2]int{"rule": {40, 80}, "skill": {80, 120}, "subagent": {30, 40}, "style": {40, 60}, "always": {200, 240}}
 
 const maxRules = 7
 
 var (
-	// E62: the logging design's bound set (§4), every event Claude Code
-	// documents but WorktreeCreate and FileChanged.
+	// the set of events a project may bind: every event Claude Code documents
+	// but WorktreeCreate and FileChanged. It is wider than the payload binds,
+	// so an installed project's older settings still pass.
 	hookEvents = []string{"SessionStart", "Setup", "InstructionsLoaded", "UserPromptSubmit",
 		"UserPromptExpansion", "PreToolUse", "PermissionRequest", "PermissionDenied",
 		"PostToolUse", "PostToolUseFailure", "PostToolBatch", "Notification",
@@ -38,7 +38,7 @@ var (
 		"Elicitation", "ElicitationResult", "SessionEnd"}
 	sessionRoles = []string{"executive", "architect", "smartest", "smarter", "common", "quick"}
 	efforts      = []string{"low", "medium", "high", "xhigh", "max"}
-	// launched only by a typed prompt (E57).
+	// launched only by a typed prompt, never by the model.
 	humanOnly = []string{"architect", "executive", "onboard", "request-review-and-refresh", "update", "verify"}
 	builtins  = []string{"exit", "output-style", "clear", "compact", "resume", "hooks", "help"}
 	ownable   = []string{".claude/skills/", ".claude/agents/", ".claude/scripts/", ".claude/hooks/"}
@@ -54,9 +54,9 @@ type checker struct {
 	root   string
 	r      report
 	warns  []string
-	listed map[string]bool // the manifest's files; nil checks every file (E74)
+	listed map[string]bool // the manifest's files; nil checks every file
 	lean   bool
-	bound  map[string]bool // the commands the manifest's hooks record (H.2)
+	bound  map[string]bool // the commands the manifest's hooks record
 }
 
 func cmdCheck(e *env, args []string) int {
@@ -89,7 +89,7 @@ func (c *checker) warn(where, msg string) {
 	c.warns = append(c.warns, "warn "+where+": "+msg)
 }
 
-// ours drops the project's own files under the ownable folders (E74).
+// ours drops the project's own files under the ownable folders, which the manifest does not list.
 func (c *checker) ours(paths []string) []string {
 	var out []string
 	for _, p := range paths {
@@ -124,7 +124,7 @@ func bodyLines(p string) int {
 	return len(l)
 }
 
-// frontmatter is the block as a flat key → value map, nil with none (E56).
+// frontmatter is the block as a flat key → value map, nil with none.
 func frontmatter(p string) map[string]string {
 	l := readLines(p)
 	if len(l) == 0 || strings.TrimSpace(l[0]) != "---" {
@@ -204,7 +204,7 @@ func (c *checker) run() string {
 	return summary
 }
 
-// --- caps and validity (E55–E58) ---------------------------------------------
+// --- caps and validity -------------------------------------------------------
 
 func (c *checker) caps() string {
 	rules := glob(c.at(".claude/rules/*.md"))
@@ -287,7 +287,7 @@ func (c *checker) caps() string {
 
 func hasKey(m map[string]string, k string) bool { _, ok := m[k]; return ok }
 
-// --- settings.json (E60–E64) -------------------------------------------------
+// --- settings.json -----------------------------------------------------------
 
 const settingsRel = ".claude/settings.json"
 
@@ -335,7 +335,7 @@ func (c *checker) settings() []string {
 		c.r.fail(S, "`enabledPlugins` is populated; a plugin is a harness capability nothing here declares")
 	}
 	if len(cfg.Hooks) == 0 {
-		c.r.fail(S, "binds no hooks; the guards and the Stop gate are the harness's boundaries")
+		c.r.fail(S, "binds no hooks; the Stop gate is the harness's boundary")
 	}
 	events := make([]string, 0, len(cfg.Hooks))
 	for ev := range cfg.Hooks {
@@ -357,12 +357,12 @@ func (c *checker) settings() []string {
 				}
 				// A binding the manifest does not record and that is not
 				// `taco hook` is the project's own: the event set and, on
-				// PreToolUse, `|| exit 2` hold it; the rest is the project's (H.2).
+				// PreToolUse, `|| exit 2` hold it; the rest is the project's.
 				if !c.bound[cmd] && !strings.HasPrefix(cmd, "taco hook") {
 					if ev == "PreToolUse" && suffix != "|| exit 2" {
 						c.r.fail(S, fmt.Sprintf("`%s` guard `%s` does not end `|| exit 2`; a crashed or missing guard would exit non-blocking and allow the call", ev, cmd))
 					}
-					// F5: a file it names under the root that is gone fails every call.
+					// a file it names under the root that is gone fails every call.
 					for _, m := range projectFileRE.FindAllStringSubmatch(cmd, -1) {
 						if _, err := os.Stat(c.at(m[1])); errors.Is(err, os.ErrNotExist) {
 							c.r.fail(S, fmt.Sprintf("`%s` binds `%s`, but %s is absent: every matching call fails; remove the binding or restore the file", ev, cmd, m[1]))
@@ -376,8 +376,13 @@ func (c *checker) settings() []string {
 					continue
 				}
 				name := f[2]
-				if suffix == "|| exit 0" && name != "baseline" {
-					c.r.fail(S, fmt.Sprintf("`%s` binds `%s`; only baseline may end `|| exit 0`: a guard must block when taco is missing", ev, cmd))
+				if slices.Contains(retiredHooks, name) {
+					c.r.fail(S, fmt.Sprintf("`%s` binds `%s`; that guard is retired: taco update removes it", ev, cmd))
+					continue
+				}
+				// permit's exit 2 would deny the dialog: a failed permit exits 0 and leaves it.
+				if suffix == "|| exit 0" && name != "baseline" && name != "permit" {
+					c.r.fail(S, fmt.Sprintf("`%s` binds `%s`; only baseline and permit may end `|| exit 0`: a hook must block when taco is missing", ev, cmd))
 				}
 				if h.Async && name != "log" {
 					c.r.fail(S, fmt.Sprintf("`%s` binds `%s` async; only `taco hook log` runs async: an async hook cannot block or answer", ev, cmd))
@@ -398,17 +403,12 @@ func (c *checker) settings() []string {
 	for _, x := range cfg.Perms.Deny {
 		if s, ok := x.(string); ok {
 			deny = append(deny, s)
-			for _, mark := range []string{"node_modules", "../"} {
-				if strings.Contains(s, mark) {
-					c.r.fail(S, fmt.Sprintf("`%s` is statically denied, but guard-writes routes that path; leave it to the hook", s))
-				}
-			}
 		}
 	}
 	return deny
 }
 
-// --- the audit's project rows (setup D4) --------------------------------------
+// --- the audit's project rows ------------------------------------------------
 
 // finding is one audit row's result, with the line to paste; taco check and
 // init's audit print the same findings.
@@ -417,10 +417,8 @@ type finding struct {
 	where, msg, paste string
 }
 
-// payloadGuards are the guards an unbound binding fails (F98's first half).
+// payloadGuards are the hooks an unbound binding fails.
 var payloadGuards = []struct{ name, event, paste string }{
-	{"guard-shell", "PreToolUse", `{"matcher": "Bash", "hooks": [{"type": "command", "command": "taco hook guard-shell || exit 2"}]}`},
-	{"guard-writes", "PreToolUse", `{"matcher": "Edit|MultiEdit|Write|NotebookEdit", "hooks": [{"type": "command", "command": "taco hook guard-writes || exit 2"}]}`},
 	{"stop-gate", "Stop", `{"hooks": [{"type": "command", "command": "taco hook stop-gate", "timeout": 120}]}`},
 }
 
@@ -429,7 +427,7 @@ var pathRule = regexp.MustCompile(`^(Read|Edit|Write)\((.*)\)$`)
 // projectFileRE is a file a hook command names under the project root.
 var projectFileRE = regexp.MustCompile(`\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)/([^\s"'|&;<>()]+)`)
 
-// projectAudit is D4's project rows over root's .claude/settings.json and
+// projectAudit runs the project rows over root's .claude/settings.json and
 // settings.local.json; it prints no value but rule strings.
 func projectAudit(root string) []finding {
 	var out []finding
@@ -450,7 +448,6 @@ func projectAudit(root string) []finding {
 		}
 		if rel == settingsRel {
 			out = append(out, unboundGuards(s.Hooks)...)
-			out = append(out, secretBoundary(root, s.Perms.Deny)...)
 		}
 		if s.AutoMode != nil {
 			out = append(out, finding{false, rel, "`autoMode` is ignored in project settings (Claude Code reads it only from the user's file)", `move the "autoMode" block into ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`})
@@ -501,41 +498,7 @@ func unboundGuards(hooks map[string][]struct{ Hooks []struct{ Command string } }
 	return out
 }
 
-// secretBoundary warns on a deny that leaves the secret boundary off (E35):
-// guard-writes protects only the names secretNames lists.
-func secretBoundary(root string, deny []any) []finding {
-	names, err := secretNames(root)
-	if err != nil {
-		return nil
-	}
-	var out []finding
-	glob := func(n string) bool { return n == "" || n == "*" || n == "**" }
-	// F6: a folder deny beside a file deny under that folder has its paste done.
-	fileUnder := func(dir string) bool {
-		return slices.ContainsFunc(deny, func(y any) bool {
-			m := pathRule.FindStringSubmatch(fmt.Sprint(y))
-			return m != nil && m[1] == "Read" && strings.HasPrefix(m[2], dir+"/") && !glob(m[2][strings.LastIndex(m[2], "/")+1:])
-		})
-	}
-	for _, x := range deny {
-		r, _ := x.(string)
-		m := pathRule.FindStringSubmatch(r)
-		if m == nil {
-			continue
-		}
-		parts := strings.Split(m[2], "/")
-		n := parts[len(parts)-1]
-		switch {
-		case m[1] == "Read" && glob(n) && (len(parts) == 1 || !fileUnder(strings.Join(parts[:len(parts)-1], "/"))):
-			out = append(out, finding{false, settingsRel, fmt.Sprintf("`%s` names no file, so it turns no secret on for guard-writes", r), `"Read(<file>)", one per secret file`})
-		case m[1] != "Read" && n != "" && n != "*" && n != "**" && !slices.Contains(names, n):
-			out = append(out, finding{false, settingsRel, fmt.Sprintf("`%s` has no Read deny beside it, so the secret boundary is off for it", r), fmt.Sprintf(`"Read(%s)"`, m[2])})
-		}
-	}
-	return out
-}
-
-// --- CLAUDE.md markers (E65, as is) ------------------------------------------
+// --- CLAUDE.md markers -------------------------------------------------------
 
 func (c *checker) markers() {
 	if c.lean {
@@ -562,10 +525,10 @@ func (c *checker) markers() {
 	}
 }
 
-// --- project.json (E66–E69): one decode, one line per bad field ---------------
+// --- project.json: one decode, one line per bad field ---------------
 
 type session struct {
-	Model, Effort, Mode, Use any
+	Model, Effort, Mode, Use, Headless, Window any
 }
 
 var (
@@ -630,26 +593,10 @@ func (c *checker) project() {
 			c.r.fail(P, fmt.Sprintf("stage `%s`: `fast` is %v; true runs it under the Stop gate's fast board, false or absent does not", name, st.Fast))
 		}
 	}
-	var gen map[string]string
-	if !field("generated", &gen) || !all(gen, func(k, v string) bool { return k != "" && !strings.ContainsAny(k+v, "\n\t") }) {
-		bad("generated", "it must map each root-relative path pattern to the command that writes it, one-line strings without tabs")
-	}
-	var loads, hints []string
-	if !field("secret_loads", &loads) || slices.ContainsFunc(loads, func(s string) bool { return !oneLine(strings.TrimSpace(s)) || strings.Contains(s, "\n") }) {
-		bad("secret_loads", "it must be a list of one-line extended regular expressions, each a whole command that loads a secret file")
-	}
-	if !field("secret_hints", &hints) || slices.ContainsFunc(hints, func(s string) bool { return !oneLine(strings.TrimSpace(s)) || strings.Contains(s, "\n") }) {
-		bad("secret_hints", "it must be a list of one-line route hints")
-	}
-	var keep map[string]string
-	if !field("secret_keep", &keep) || !all(keep, func(k, v string) bool {
-		return oneLine(strings.TrimSpace(v)) && !strings.Contains(v, "\n") && keepRE.MatchString(k) && !strings.HasPrefix(k, "/") && !strings.Contains(k, "..")
-	}) {
-		bad("secret_keep", "it must map each root-relative path a session never deletes to its one-line reason")
-	}
 	for _, k := range [][2]string{
 		{"no_progress_hours", "it must be a whole number of hours (0 turns the executive's no-progress stop off, absent is 3)"},
 		{"refresh_units", "it must be a whole number of cleared units (0 turns the count's review and refresh off, absent is 20)"},
+		{"refresh_context", "it must be a whole number of tokens of the executive's context (0 turns the context's review and refresh off, absent is 200000)"},
 	} {
 		raw, ok := pj[k[0]]
 		var v any
@@ -659,6 +606,22 @@ func (c *checker) project() {
 		json.Unmarshal(raw, &v)
 		if f, num := v.(float64); !num || f < 0 || f != float64(int64(f)) || strings.ContainsAny(string(raw), ".eE") {
 			bad(k[0], k[1])
+		}
+	}
+	if raw, ok := pj["long_unit"]; ok {
+		var lu map[string]float64
+		okLU := string(raw) == "0" || json.Unmarshal(raw, &lu) == nil && lu != nil && lu["ctx"] == float64(int64(lu["ctx"]))
+		for k, v := range lu {
+			okLU = okLU && (k == "ctx" || k == "hours") && v >= 0
+		}
+		if !okLU {
+			bad("long_unit", `it must be {"ctx": <whole tokens>, "hours": <hours>}, each 0 or absent to turn that line off, or 0 for LONG off (absent is {"ctx": 200000, "hours": 3})`)
+		}
+	}
+	if raw, ok := pj["new_unit_default"]; ok {
+		var b bool
+		if json.Unmarshal(raw, &b) != nil || string(raw) == "null" {
+			bad("new_unit_default", "it must be true or false (absent is true: the act texts say new work is a new unit)")
 		}
 	}
 	if raw, ok := pj["build_order"]; ok && string(raw) != "null" {
@@ -722,15 +685,31 @@ func (c *checker) sessions(pj map[string]json.RawMessage) {
 		if e, ok := s.Effort.(string); !ok || !slices.Contains(efforts, e) {
 			c.r.fail(P, fmt.Sprintf("`sessions.%s.effort` is %v; one of %s", role, s.Effort, strings.Join(efforts, ", ")))
 		}
-		modes := []string{"plan", "auto"}
-		if role == "deploy" {
-			modes = append(modes, "default")
-		}
-		if m, ok := s.Mode.(string); !ok || !slices.Contains(modes, m) {
-			c.r.fail(P, fmt.Sprintf("`sessions.%s.mode` is %v; %s", role, s.Mode, strings.Join(modes, " or ")))
+		if m, ok := s.Mode.(string); !ok || (m != "plan" && m != "auto") {
+			c.r.fail(P, fmt.Sprintf("`sessions.%s.mode` is %v; plan or auto (no session runs in default: a unit asks the developer by `taco stop needs-human` in its block; taco update sets default to auto)", role, s.Mode))
 		}
 		if u, ok := s.Use.(string); !ok || strings.TrimSpace(u) == "" {
 			c.r.fail(P, fmt.Sprintf("`sessions.%s.use` is %v; say when a session takes this role", role, s.Use))
+		}
+		// a unit tier may run headless; a headless plan-mode session has no
+		// ExitPlanMode, and the executive and architect are typed to.
+		switch h, ok := s.Headless.(bool); {
+		case s.Headless != nil && !ok:
+			c.r.fail(P, fmt.Sprintf("`sessions.%s.headless` is %v; true or false (absent is true on common and quick in mode auto, false elsewhere)", role, s.Headless))
+		case h && (role == "executive" || role == "architect"):
+			c.r.fail(P, fmt.Sprintf("`sessions.%s.headless` is true; only a unit tier runs headless: the %s is answered in its own pane", role, role))
+		case h && s.Mode == "plan":
+			c.r.fail(P, fmt.Sprintf("`sessions.%s.headless` is true on mode plan; a headless session has no ExitPlanMode, so its plan never runs: auto, or interactive", role))
+		}
+		// a unit tier's window is its --autocompact; the executive's is fixed at 300000.
+		if s.Window != nil {
+			w, num := s.Window.(float64)
+			switch {
+			case role == "executive" || role == "architect":
+				c.r.fail(P, fmt.Sprintf("`sessions.%s.window` is set; only a unit tier takes a window (the executive's is fixed at 300000, the architect has none)", role))
+			case !num || w < 100000 || w != float64(int64(w)):
+				c.r.fail(P, fmt.Sprintf("`sessions.%s.window` is %v; a whole number of tokens, at least 100000 (Claude Code's least --autocompact), the unit's --autocompact (absent is none)", role, s.Window))
+			}
 		}
 	}
 	extra := make([]string, 0)
@@ -764,7 +743,7 @@ func (c *checker) children(pj map[string]json.RawMessage) map[string]json.RawMes
 		}
 		p, ok := str(ch[name])
 		if !ok || !oneLine(p) {
-			c.r.fail(P, fmt.Sprintf("child `%s` is %s; it must be a one-line path, relative to the root or absolute (guard-writes ignores any other)", name, short(ch[name])))
+			c.r.fail(P, fmt.Sprintf("child `%s` is %s; it must be a one-line path, relative to the root or absolute", name, short(ch[name])))
 			continue
 		}
 		if !filepath.IsAbs(p) {
@@ -773,10 +752,13 @@ func (c *checker) children(pj map[string]json.RawMessage) map[string]json.RawMes
 		real := realpathM(p)
 		switch {
 		case real == root || under(root, real):
-			c.r.fail(P, fmt.Sprintf("child `%s` (%s) is the root or above it; a child is a repo beside this one, and guard-writes ignores this entry", name, short(ch[name])))
+			c.r.fail(P, fmt.Sprintf("child `%s` (%s) is the root or above it; a child is a repo beside this one", name, short(ch[name])))
 		case under(real, root):
 			c.r.fail(P, fmt.Sprintf("child `%s` (%s) resolves below the root, so its sessions load this CLAUDE.md by ancestor walk; place it beside this repo (harness-spec.md §15)", name, short(ch[name])))
 		}
+	}
+	if why := baseClash(c.root); why != "" {
+		c.r.fail(P, why)
 	}
 	return ch
 }
@@ -785,7 +767,7 @@ func (c *checker) childHarness(pj map[string]json.RawMessage, children map[strin
 	P := projectJSON
 	var own map[string]json.RawMessage
 	if raw, ok := pj["child_harness"]; ok && (json.Unmarshal(raw, &own) != nil || kind(raw) != '{') {
-		c.r.fail(P, fmt.Sprintf("`child_harness` is %s; it must be an object of child name → {entry, kickoff_dir}", short(raw)))
+		c.r.fail(P, fmt.Sprintf("`child_harness` is %s; it must be an object of child name → {entry, kickoff_dir, board}", short(raw)))
 		return
 	}
 	names := make([]string, 0, len(own))
@@ -798,9 +780,12 @@ func (c *checker) childHarness(pj map[string]json.RawMessage, children map[strin
 			c.r.fail(P, fmt.Sprintf("`child_harness.%s` names no `children` entry", name))
 		}
 		var d map[string]json.RawMessage
-		if json.Unmarshal(own[name], &d) != nil || len(d) != 2 || d["entry"] == nil || d["kickoff_dir"] == nil {
-			c.r.fail(P, fmt.Sprintf("`child_harness.%s` is %s; it must be exactly {entry, kickoff_dir}", name, short(own[name])))
+		if json.Unmarshal(own[name], &d) != nil || len(d) != 3 || d["entry"] == nil || d["kickoff_dir"] == nil || d["board"] == nil {
+			c.r.fail(P, fmt.Sprintf("`child_harness.%s` is %s; it must be exactly {entry, kickoff_dir, board}", name, short(own[name])))
 			continue
+		}
+		if b, ok := str(d["board"]); !ok || strings.TrimSpace(b) == "" {
+			c.r.fail(P, fmt.Sprintf("`child_harness.%s.board` is %s; the command, run at the child's root, that boards it (taco verify --root)", name, short(d["board"])))
 		}
 		if e, ok := str(d["entry"]); !ok || !entryRE.MatchString(e) {
 			c.r.fail(P, fmt.Sprintf("`child_harness.%s.entry` is %s; a slash command, e.g. /ready", name, short(d["entry"])))
@@ -839,7 +824,7 @@ func (c *checker) reviewers(pj map[string]json.RawMessage) {
 	}
 }
 
-// --- tree: the ignore probes (E71, E64) --------------------------------------
+// --- tree: the ignore probes -------------------------------------------------
 
 func (c *checker) tree(deny []string) {
 	if c.git("rev-parse", "--is-inside-work-tree") != nil {
@@ -871,7 +856,7 @@ func (c *checker) tree(deny []string) {
 	}
 }
 
-// --- citations (E75) ---------------------------------------------------------
+// --- citations ---------------------------------------------------------------
 
 var (
 	spanRE   = regexp.MustCompile("`([^`\n]+)`")

@@ -55,7 +55,7 @@ func cmdInstall(e *env, args []string) int {
 	r := full[:12]
 	bin := filepath.Join(store, r, "taco")
 	if !answers(bin) {
-		// A torn or empty build is built again (F94).
+		// A torn or empty build is built again: a store folder is never left holding a broken build.
 		os.RemoveAll(filepath.Join(store, r))
 		if out, err := build(checkout, full, r, store); err != nil {
 			if out != "" {
@@ -83,7 +83,7 @@ func cmdInstall(e *env, args []string) int {
 
 // installTag builds a release tag into <store>/<tag>/taco by go install,
 // GOBIN a temporary folder under the store renamed once its build answers, so
-// no torn build is ever at the pin's path (F94). The child go takes this
+// no torn build is ever at the pin's path. The child go takes this
 // process's environment: its proxy, sumdb and toolchain are the caller's.
 func installTag(e *env, tag, store string) int {
 	if !filepath.IsAbs(store) {
@@ -265,7 +265,12 @@ func cmdVersion(e *env, args []string) int {
 	}
 	pin := "-"
 	if root := projectRoot(e, false); root != "" {
-		if p, _ := readPin(root); p != "" {
+		p, err := readPin(root)
+		if err != nil {
+			fmt.Fprintf(e.stdout, "FAIL taco pin: %v\n", err)
+			return exitFail
+		}
+		if p != "" {
 			pin = p
 		}
 	}

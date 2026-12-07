@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -126,7 +127,7 @@ func initCmd(e *env, args []string, withHerdr bool, up *upd) int {
 			return exitFail
 		}
 	}
-	// F58: a new project.json's prefix no other live project holds.
+	// A new project.json's prefix is one no other live project holds.
 	for _, x := range all {
 		if x.pjRaw == nil && e.getenv("HERDR_ENV") == "1" {
 			if l := prefixHeld(e, x.target, x.prefix); l != "" {
@@ -143,7 +144,7 @@ func initCmd(e *env, args []string, withHerdr bool, up *upd) int {
 		}
 		n := len(x.warn)
 		err := x.apply()
-		for _, l := range x.warn[n:] { // what the merges kept (tgtab F2, F3)
+		for _, l := range x.warn[n:] { // what the merges kept, so the user sees each
 			fmt.Fprintln(e.stdout, l)
 		}
 		if err != nil {
@@ -193,7 +194,15 @@ func initCmd(e *env, args []string, withHerdr bool, up *upd) int {
 		}
 		fmt.Fprintln(e.stdout, sessionStart(e, in.target, "onboard", why, withHerdr))
 	}
-	fmt.Fprintf(e.stdout, "OK init changed=%d sha=%s taco=%s\n", changed, in.sha, rev)
+	// A first install run from inside a project pinned to this build took
+	// that project's pin: the line says whose.
+	whose := ""
+	if root := projectRoot(e, false); root != "" && !slices.Contains(folders, root) && validRev(rev) {
+		if p, _ := readPin(root); p == rev {
+			whose = " pin-of=" + root
+		}
+	}
+	fmt.Fprintf(e.stdout, "OK init changed=%d sha=%s taco=%s%s\n", changed, in.sha, rev, whose)
 	return exitOK
 }
 
@@ -208,7 +217,11 @@ func runPinned(e *env, args, folders []string) (int, bool) {
 	var says, fixes []string
 	p, one := "", true
 	for i, d := range folders {
-		pin, _ := readPin(d)
+		pin, err := readPin(d)
+		if err != nil {
+			fmt.Fprintf(e.stdout, "FAIL init: %v; nothing written\n", err)
+			return exitFail, true
+		}
 		switch installed := exists(filepath.Join(d, manifestPath)); {
 		case !installed:
 			says, one = append(says, d+" is not installed"), false
@@ -226,7 +239,24 @@ func runPinned(e *env, args, folders []string) (int, bool) {
 	}
 	switch {
 	case len(fixes) == 0:
-		return 0, false
+		// A first install run from inside a pinned project takes that pin.
+		root := projectRoot(e, false)
+		if root == "" || slices.Contains(folders, root) {
+			return 0, false
+		}
+		pin, err := readPin(root)
+		switch {
+		case err != nil:
+			fmt.Fprintf(e.stdout, "FAIL init: %v; nothing written\n", err)
+			return exitFail, true
+		case !validRev(pin) || pin == rev:
+			return 0, false
+		case !exists(filepath.Join(storeDir(e), pin, "taco")):
+			fmt.Fprintf(e.stdout, "FAIL init: %s, which this install runs from, is pinned to %s, and it is not installed: taco install %s; nothing written\n", root, pin, pin)
+			return exitFail, true
+		}
+		fmt.Fprintf(e.stdout, "init: run from inside %s, pinned to %s; running it\n", root, pin)
+		return dispatchAt(e, root, "init", append([]string{"init"}, args...))
 	case !one:
 		fmt.Fprintf(e.stdout, "FAIL init: --parent installs both at one version, and %s; %s to move to %s, then rerun; nothing written\n", strings.Join(says, " and "), strings.Join(fixes, " and "), rev)
 		return exitFail, true
@@ -343,6 +373,7 @@ const (
 	beginMarker = "<!-- harness:begin" // a prefix: the text after it is free (A3)
 	endMarker   = "<!-- harness:end -->"
 	lookupLine  = "Look up: `docs/toc.md`, then `taco describe --route <doc-key>`, `--span <id>`, `--ask <words>` or `--gaps`; open a body file only for what taco describe cannot print."
+	unionLine   = "docs/decisions.md merge=union"
 	decideLine  = "Decisions: `/record-decision`, which edits the owning span and appends one `docs/decisions.md` entry."
 )
 
@@ -523,6 +554,7 @@ func (in *inst) prepare(folder, from, tmp string) error {
 	}
 	if in.module {
 		paths = append(paths, tree(in.mod, ".claude", true)...)
+		paths = append(paths, ".gitattributes")
 	}
 	if in.corpus {
 		paths = append(paths, tree(in.mod, "docs", true)...)
@@ -536,7 +568,7 @@ func (in *inst) prepare(folder, from, tmp string) error {
 		return errors.New("docs is not a directory; --corpus writes the corpus seeds there")
 	}
 
-	// CLAUDE.md: the marker pair, found by its prefix (A3, E65).
+	// CLAUDE.md: the marker pair, found by its prefix, so an edited marker line still matches.
 	in.mdMode = "create"
 	if fi, err := os.Lstat(in.at("CLAUDE.md")); err == nil && fi.Mode().IsRegular() {
 		if in.md, err = os.ReadFile(in.at("CLAUDE.md")); err != nil {
@@ -635,7 +667,7 @@ func (in *inst) prepare(folder, from, tmp string) error {
 // refuses when HEAD does not hold that content either, and otherwise queues a
 // WARN. A listed file that is missing is re-created, with a WARN where HEAD
 // is born. A first install has no I: every same-path file is checked so
-// (tgtab F1), and a gone file goes as before.
+// (so no edit is lost), and a gone file goes as before.
 func (in *inst) guard(clone, tmp string) error {
 	_, err := git(in.target, "rev-parse", "-q", "--verify", "HEAD")
 	born := err == nil
@@ -710,7 +742,7 @@ func (in *inst) guard(clone, tmp string) error {
 		next, _ := os.ReadFile(in.src(r))
 		file(r, next, "replaced by the payload's")
 	}
-	// A file the payload no longer ships is removed (F1): an edit to it is
+	// A file the payload no longer ships is removed: an edit to it is
 	// guarded as one to a file this run replaces.
 	for _, r := range in.gone {
 		if fi, err := os.Lstat(in.at(r)); err == nil && fi.Mode().IsRegular() {
@@ -861,7 +893,7 @@ func (in *inst) apply() error {
 		in.changed++
 	}
 	// Objects and refs reach the disk before a commit returns, so a crash
-	// leaves no torn object (F67); read first, so a rerun is changed=0.
+	// leaves no torn object; read first, so a rerun is changed=0.
 	if cur, _ := git(in.target, "config", "--local", "core.fsync"); cur != fsyncValue {
 		if out, err := exec.Command("git", "-C", in.target, "config", "--local", "core.fsync", fsyncValue).CombinedOutput(); err != nil {
 			return fmt.Errorf("git config core.fsync in %s: %v: %s", in.name, err, strings.TrimSpace(string(out)))
@@ -923,7 +955,7 @@ func (in *inst) apply() error {
 		}
 	} else if err := in.putIfChanged(settingsPath, in.settingsRaw, pretty(mergeSettings(in.settings, in.pset, in.man))); err != nil {
 		return err
-	} else if in.man == nil { // a first install names each own binding it keeps (tgtab F2)
+	} else if in.man == nil { // a first install names each own binding it keeps, so none is kept unseen
 		eh, ph := sub(in.settings, "hooks"), sub(in.pset, "hooks")
 		for _, ev := range eh.keys {
 			for _, g := range minus(list(eh.vals[ev]), list(ph.vals[ev])) {
@@ -1011,7 +1043,7 @@ func (in *inst) apply() error {
 		need("sessions", json.RawMessage(sessionsJSON))
 	}
 	// An existing role with no use: a default role gets its default use, an
-	// own role is named; nothing else in sessions moves (tgtab F3).
+	// own role is named; nothing else in sessions moves.
 	if ss := sub(pj, "sessions"); kind(pj.vals["sessions"]) == '{' {
 		def, _ := decodeObj([]byte(sessionsJSON))
 		fill := false
@@ -1019,6 +1051,14 @@ func (in *inst) apply() error {
 			r, err := decodeObj(ss.vals[role])
 			if err != nil {
 				continue
+			}
+			// V184: no spawned session runs in mode default; a unit asks the
+			// developer by taco stop needs-human instead.
+			if m, _ := str(r.vals["mode"]); m == "default" {
+				r.set("mode", marshal("auto"))
+				ss.set(role, marshal(r))
+				fill = true
+				in.warn = append(in.warn, "WARN init: sessions."+role+".mode was default; set to auto (a unit asks the developer by taco stop needs-human)")
 			}
 			if u, _ := str(r.vals["use"]); strings.TrimSpace(u) != "" {
 				continue
@@ -1036,6 +1076,18 @@ func (in *inst) apply() error {
 			pj.set("sessions", marshal(ss))
 			add = true
 		}
+	}
+	// The keys only the deleted guards read go; every other key stays.
+	var gone []string
+	for _, k := range []string{"secret_loads", "secret_hints", "secret_keep", "generated"} {
+		if _, ok := pj.vals[k]; ok {
+			pj.del(k)
+			gone = append(gone, k)
+		}
+	}
+	if len(gone) > 0 {
+		add = true
+		in.warn = append(in.warn, "WARN init: removed "+strings.Join(gone, ", ")+" from .claude/project.json; only the deleted guards read them")
 	}
 	if in.corpus {
 		need("corpus", json.RawMessage(`{"areas": ["all"]}`))
@@ -1119,6 +1171,38 @@ func (in *inst) apply() error {
 		}
 	}
 
+	// Each child on its own harness (child_harness) that exists: its
+	// work/scratch/ excluded by the clone's own exclude file, and the
+	// payload's `taco hook log` bindings in its settings.local.json, so a
+	// session started there by hand writes its log.
+	cj := readObj(in.at(projectJSON))
+	pl, err := os.ReadFile(in.src(settingsPath))
+	if err != nil {
+		return werr(settingsPath, err)
+	}
+	for n, p := range children(cj, in.target) {
+		if asMap(asMap(cj["child_harness"])[n]) != nil && isDir(p) {
+			if err := childLog(p, pl); err != nil {
+				return fmt.Errorf("child_harness.%s at %s: %v", n, p, err)
+			}
+		}
+	}
+
+	// .gitattributes: where the corpus module is installed, docs/decisions.md
+	// merges by git's union driver, so two branches' appends both stay
+	// (loops.md §4). The project's own lines are kept whole; one is appended.
+	if in.module {
+		ga, _ := os.ReadFile(in.at(".gitattributes"))
+		if !slices.Contains(strings.Split(string(ga), "\n"), unionLine) {
+			if len(ga) > 0 && !bytes.HasSuffix(ga, []byte("\n")) {
+				ga = append(ga, '\n')
+			}
+			if err := in.put(".gitattributes", append(ga, unionLine+"\n"...)); err != nil {
+				return err
+			}
+		}
+	}
+
 	// The manifest, written last (I16): a run that fails before it leaves the
 	// old one, so the rerun still removes what this run would have.
 	man := newObj()
@@ -1155,19 +1239,80 @@ func (in *inst) apply() error {
 	return in.putIfChanged(manifestPath, cur, pretty(man))
 }
 
+// childLog gives a child on its own harness at c its scratch place and its
+// log: /work/scratch/ in its exclude file, and the `taco hook log` bindings
+// of the payload settings pl merged into its .claude/settings.local.json
+// (every other key kept, in order), excluded too where git does not already
+// ignore it. Where c's own settings bind the log, they are left as they are.
+func childLog(c string, pl []byte) error {
+	if err := exclude(c, "/work/scratch/"); err != nil || bindsLog(c) {
+		return err
+	}
+	f := filepath.Join(c, ".claude", "settings.local.json")
+	o := newObj()
+	if b, err := os.ReadFile(f); err == nil {
+		if o, err = decodeObj(b); err != nil {
+			return fmt.Errorf("%s: %v", f, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	h, add := sub(o, "hooks"), payloadHooks(pl, isLog)
+	for _, ev := range slices.Sorted(maps.Keys(add)) {
+		l := list(h.vals[ev])
+		for _, g := range add[ev].([]any) {
+			l = append(l, marshal(g))
+		}
+		h.set(ev, marshal(l))
+	}
+	o.set("hooks", marshal(h))
+	if err := exec.Command("git", "-C", c, "check-ignore", "-q", ".claude/settings.local.json").Run(); err != nil {
+		if err := exclude(c, "/.claude/settings.local.json"); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(f, pretty(o), 0o644)
+}
+
 // put writes one file and counts it; a script is 755, a new file else 644.
+// It writes a temporary file beside it and renames it over, so a live
+// reader (taco wait's project.json) sees the old file or the new, never a
+// half (ship F2).
 func (in *inst) put(rel string, data []byte) error {
 	p := in.at(rel)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return werr(rel, err)
 	}
-	if err := os.WriteFile(p, data, 0o644); err != nil {
-		return werr(rel, err)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r // a link keeps pointing where it did
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(p); err == nil {
+		mode = fi.Mode().Perm() // an existing file keeps its mode, as a write in place did
 	}
 	if isScript(rel) {
-		if err := os.Chmod(p, 0o755); err != nil {
-			return werr(rel, err)
-		}
+		mode = 0o755
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".taco-put-*")
+	if err != nil {
+		return werr(rel, err)
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), p)
+	}
+	if err != nil {
+		return werr(rel, err)
 	}
 	in.changed++
 	return nil

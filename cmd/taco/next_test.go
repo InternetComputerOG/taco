@@ -193,8 +193,8 @@ func TestNextEntryDepends(t *testing.T) {
 		}
 	}
 	// The converse (K.1's 'before Y.1'): next holds it, kickoff --check names the line.
-	write(t, doc, strings.Replace(r4s5Doc, "- Entry: S.1 ticked. Depends on: S.1.", "- Entry: every fix unit S.1 adds before X.1 ticked.", 1), 0o644)
-	if code, out, _ := call(t, sf, "kickoff", "--check", "work/plans/t.md"); code != exitFail || !strings.Contains(out, "FAIL K.1 entry: `- Entry: every fix unit S.1 adds before X.1 ticked.` names X.1, a row after K.1") {
+	write(t, doc, strings.Replace(r4s5Doc, "- Entry: S.1 ticked. Depends on: S.1.", "- Entry: S.1 and X.1 ticked.", 1), 0o644)
+	if code, out, _ := call(t, sf, "kickoff", "--check", "work/plans/t.md"); code != exitFail || !strings.Contains(out, "FAIL K.1 entry: `- Entry: S.1 and X.1 ticked.` names X.1, a row after K.1") {
 		t.Errorf("kickoff --check passes an Entry: naming a later row: %d %q", code, out)
 	}
 	write(t, doc, r4s5Doc, 0o644)
@@ -320,13 +320,13 @@ func TestNextEntryAndDeepChild(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "a")
 	sf = spawnFixture(t, base, "planfix", `{"children": {"kid": "../../ws/kid"}}`)
 	os.MkdirAll(filepath.Join(filepath.Dir(base), "ws", "kid"), 0o755)
-	repos, _ := unitRepos(sf, &block{lines: []string{"Writes: ../../ws/kid/a.go; CLAUDE.md"}})
-	if strings.Join(repos, ",") != "planfix,kid" {
-		t.Errorf("unitRepos, a child two folders up: %v", repos)
-	}
 	hdr := "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=- doc=work/plans/t.md base=-\n"
 	doc := "# R\nCommit prefix: `T <unit>: …`\n\n#### M.1 Both\nTier: common · Entry: signed off.\nWrites: ../../ws/kid/a.go; CLAUDE.md\nDone: y\n- [ ] `evidence:`\n"
 	write(t, filepath.Join(sf, "work", "plans", "t.md"), doc, 0o644)
+	d, _ := readPlan(filepath.Join(sf, "work", "plans", "t.md"))
+	if repos, _ := unitRepos(sf, d.find("M.1")); strings.Join(repos, ",") != "planfix,kid" {
+		t.Errorf("unitRepos, a child two folders up: %v", repos)
+	}
 	write(t, filepath.Join(sf, "work", "scratch", "executive.md"), hdr+invLine("C.1", "t-c-1", "kid"), 0o644)
 	if _, out, _ := call(t, sf, "next"); out != "WAIT M.1: unit C.1 is live in kid\n" {
 		t.Errorf("a live unit of a child two folders up: %q", out)

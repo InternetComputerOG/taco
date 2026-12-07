@@ -1,8 +1,11 @@
 package main
 
 import (
+	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -42,13 +45,15 @@ func TestAllwaitReplay(t *testing.T) {
 		}
 	}
 	wait("14:54, every loop waits on the developer: the act tells them and keeps the wait", exitOK, "ALLWAIT "+strings.Join(says, "; ")+allwaitAct+"\n")
-	wait("the re-armed wait does not tell it again", exitFail, timeoutLine)
+	if out := waitHeld(t, par, nil); out != killedLine {
+		t.Errorf("the re-armed wait does not tell it again, nor ends at its TIMEOUT (W.1): %q", out)
+	}
 	write(t, filepath.Join(s, "status-t-r1-executive-r0"), "working", 0o644)
-	wait("15:05, the developer answers r1 in its own pane", exitFail, timeoutLine)
+	wait("15:05, the developer answers r1 in its own pane", exitOK, timeoutLine)
 	write(t, filepath.Join(s, "status-t-r1-executive-r0"), "idle", 0o644)
 	ph := gitOut(par, "rev-parse", "HEAD")
 	gh(t, s, "o/par", `[{"number":10,"state":"OPEN","headRefOid":"`+ph+`"}]`)
-	wait("15:44, r1 opens its pull request and idles: the conductor hears it", exitOK, "READY r1 par#10@"+ph[:7]+" merge-tree par=clean"+readyAct+"\n")
+	wait("15:44, r1 opens its pull request and idles: the conductor hears it", exitOK, "READY r1 par#10@"+ph[:7]+" merge-tree par=clean"+readyDirty("r1")+"\n")
 
 	// A developer row beside live loops keeps the wait too (W.17's row).
 	write(t, doc, strings.Replace(strings.Replace(ticked, "#### X.1 Close-out (the executive)", "#### X.1 Sign the release (developer row)", 1), "- [x] `evidence:`\n\n## 9", "- [ ] `evidence:`\n\n## 9", 1), 0o644)
@@ -76,5 +81,77 @@ func TestNextExec(t *testing.T) {
 		if got := nextExec(map[string]string{"name": c.name}, c.n); got != c.want {
 			t.Errorf("nextExec(%s, refresh=%d) = %d, want %d", c.name, c.n, got, c.want)
 		}
+	}
+}
+
+const killedLine = "KILLED: the wait was stopped; run taco wait again\n"
+
+// waitHeld runs a conductor's taco wait --timeout 0 in dir, calls move (if
+// any) after 200 ms, and stops the wait by SIGTERM at 2 s: KILLED is a wait
+// nothing ended.
+func waitHeld(t *testing.T, dir string, move func()) string {
+	t.Helper()
+	c := make(chan os.Signal, 1) // the test outlives a wait that has already ended
+	signal.Notify(c, syscall.SIGTERM)
+	defer signal.Stop(c)
+	sent := make(chan struct{})
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		if move != nil {
+			move()
+		}
+		time.Sleep(1800 * time.Millisecond)
+		syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		close(sent)
+	}()
+	_, out, _ := call(t, dir, "wait", "--timeout", "0")
+	<-sent
+	<-c
+	return out
+}
+
+// allwaitTold is a conductor with two loop lines, both waiting on the
+// developer, no unit line, ALLWAIT already told.
+func allwaitTold(t *testing.T) (par, s string) {
+	t.Helper()
+	bo := "# Build order\n\n## Runs\n\n| run | prefix | brief | doc | status |\n|---|---|---|---|---|\n| r1 | R | Brief: r1 | — | running |\n| r2 | R | Brief: r2 | — | running |\n"
+	base, s := loopFixture(t, `{"build_order":"work/build-order.md"}`, bo, "par")
+	par = filepath.Join(base, "par")
+	old := waitPoll
+	waitPoll = 10 * time.Millisecond
+	t.Cleanup(func() { waitPoll = old })
+	write(t, filepath.Join(par, "work", "plans", "w.md"), strings.ReplaceAll(waitDoc, "- [ ]", "- [x]"), 0o644)
+	inv := "# executive t-executive-r2 x started=- progress=- cleared=0 refresh=1 handoff=- doc=work/plans/w.md\n"
+	for _, r := range []string{"r1", "r2"} {
+		wt := filepath.Join(base, "t-"+r, "par")
+		gitT(t, par, "worktree", "add", "-q", "-b", "run/"+r, wt)
+		write(t, filepath.Join(wt, "work", "scratch", "executive.md"), "# executive t-"+r+"-executive-r0 x started=- progress=- handoff=-\n", 0o644)
+		write(t, filepath.Join(wt, "work", "plans", r+"-implementation.md"), "signed-off: 2026-12-01\n", 0o644)
+		live(t, s, "t-"+r+"-executive-r0", "wL wL:p"+r[1:])
+		inv += "loop " + r + " wL " + filepath.Join(base, "t-"+r) + " - -\n"
+	}
+	write(t, filepath.Join(par, "work", "scratch", "executive.md"), inv, 0o644)
+	if _, out, _ := call(t, par, "wait", "--timeout", "0"); !strings.HasPrefix(out, "ALLWAIT r1 ") {
+		t.Fatalf("the first ALLWAIT: %q", out)
+	}
+	return par, s
+}
+
+// W.1: under ALLWAIT with no unit live, a conductor's wait past its
+// --timeout does not end (red at e31a58c: it exits TIMEOUT).
+func TestAllwaitOutlastsTimeout(t *testing.T) {
+	par, _ := allwaitTold(t)
+	if out := waitHeld(t, par, nil); out != killedLine {
+		t.Errorf("ALLWAIT stands past --timeout: the wait ended: %q", out)
+	}
+}
+
+// W.1's refusal case: under the same ALLWAIT, a loop that moves wakes the
+// wait at once.
+func TestAllwaitLoopMovesWakes(t *testing.T) {
+	par, s := allwaitTold(t)
+	move := func() { write(t, filepath.Join(s, "status-t-r1-executive-r0"), "working", 0o644) }
+	if out := waitHeld(t, par, move); out != timeoutLine {
+		t.Errorf("r1 moves under ALLWAIT: %q", out)
 	}
 }

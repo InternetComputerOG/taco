@@ -49,13 +49,13 @@ quote its result line; you may not stop with it red. SKIP is never OK: it is
 not red, and it is not a pass.
 
 Rules:
-- A file `.claude/settings.json` denies to Read holds a secret: never read,
-  print, grep or copy it. The payload denies none.
-- One bare command per shell call: no `for`, `&&`, `;`, pipe, `$(…)`,
-  heredoc, `cd`, `timeout` or `VAR=` prefix; commit messages use repeated
-  `-m`. Allow rules match by prefix. Calls that do not need each other's
-  output go in one message, as several tool calls: every message re-reads
-  the whole context.
+- Allow rules match by prefix. Calls that do not need each other's output
+  go in one message, as several tool calls: every message re-reads the
+  whole context.
+- Kill only a task you started, by its id.
+- Read a saved tool result (`…/tool-results/…`) with the Read tool, by
+  offset and limit, never by a shell command: through a symlinked config
+  directory a shell read of it waits on a permission prompt.
 - Commit files by name, `<PREFIX> <unit>: …`, and push `main`.
 - Deploying is by the Deploy line above, once `taco verify` is green.
 - A credential, money value or decision only the developer holds is
