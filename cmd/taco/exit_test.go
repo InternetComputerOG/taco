@@ -167,6 +167,16 @@ func TestExitChecks(t *testing.T) {
 	gitT(t, d, "branch", "-q", "-D", "run/x")
 	gitT(t, d, "push", "-q", "origin", "--delete", "run/x")
 
+	// A branch the run never made (a cloud task's, pushed to origin) holds
+	// no exit: remotes reads origin/run/ and origin/unit/ alone (H.2).
+	wipBranch(t, d, "claude/cloud")
+	gitT(t, d, "push", "-q", "origin", "claude/cloud")
+	gitT(t, d, "branch", "-q", "-D", "claude/cloud")
+	if code, out = ex("T", "U.1", "work/plans/doc.md"); code != exitOK {
+		t.Errorf("beside a foreign origin/claude/cloud: %d %q", code, out)
+	}
+	gitT(t, d, "push", "-q", "origin", "--delete", "claude/cloud")
+
 	// A unit with no commit and clean Writes: paths passes (V137).
 	if code, out = ex("T", "U.2", "work/plans/doc.md"); code != exitOK {
 		t.Errorf("no commit, clean Writes:: %d %q", code, out)

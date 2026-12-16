@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	taco "github.com/InternetComputerOG/taco"
@@ -901,16 +902,17 @@ func spawnPause(e *env, root, ws string) int {
 	}
 	raw, err := agentGet(e, name)
 	exLive, exPane := err == nil, gotAgent(raw).Pane
-	if e.getenv("CLAUDE_CODE_SESSION_ID") == esid || exLive && exPane == e.getenv("HERDR_PANE_ID") {
-		return refuse(e, "pause", name+" is this call's caller: a session cannot end itself inside its own call; run the pause from another pane")
-	}
+	// A session cannot end itself inside its own call: the executive's own
+	// pause ends its units here and itself last, by a detached taco end
+	// that outlives this call (its sid is the header's, kept for the resume).
+	self := e.getenv("CLAUDE_CODE_SESSION_ID") == esid || exLive && exPane == e.getenv("HERDR_PANE_ID")
 	if u := reviewLine(root); u != nil {
 		return refuse(e, "review", u[1]+" in pane "+u[2]+" is reviewing this run: pause after its hand-off")
 	}
 	if hd["paused"] == "" {
 		setHeader(root, "paused", now())
 	}
-	if exLive && endSession(e, []string{name, exPane}, true) != exitOK {
+	if exLive && !self && endSession(e, []string{name, exPane}, true) != exitOK {
 		return exitFail
 	}
 	var paused, left []string
@@ -933,8 +935,36 @@ func spawnPause(e *env, root, ws string) int {
 		fmt.Fprintf(e.stdout, "FAIL pause executive=%s units=%s left=%s: each left unit's line above says why\n", name, or(strings.Join(paused, ",")), strings.Join(left, ","))
 		return exitFail
 	}
+	if self && exLive {
+		if err := startSelfEnd(root, name, exPane); err != nil {
+			return refuse(e, "pause", "the units are paused; "+name+"'s own end did not start ("+err.Error()+"): end it from another pane")
+		}
+		fmt.Fprintf(e.stdout, "note: %s is this call's caller; a detached taco end ends it once this call returns\n", name)
+	}
 	fmt.Fprintf(e.stdout, "OK pause executive=%s units=%s: taco spawn resume executive resumes each by its sid\n", name, or(strings.Join(paused, ",")))
 	return exitOK
+}
+
+// startSelfEnd starts `taco end <name> <pane>` detached, once this taco
+// process has exited (a conductor's loops paused after it), its lines appended to root's
+// work/scratch/pause-end.log (a var so the tests start none).
+var startSelfEnd = func(root, name, pane string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(root, "work", "scratch", "pause-end.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	cmd := exec.Command("sh", "-c", `while kill -0 "$3" 2>/dev/null; do sleep 0.2; done; exec "$0" end "$1" "$2"`, self, name, pane, strconv.Itoa(os.Getpid()))
+	cmd.Dir, cmd.Stdout, cmd.Stderr = root, f, f
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }
 
 // spawnResume is the resume: the mark cleared, each paused unit resumed

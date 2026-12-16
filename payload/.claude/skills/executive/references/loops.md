@@ -56,11 +56,11 @@ until it merges `main`; once it does, its live wait hands itself to the
 new build at its next pass, with no wake.
 
 **Pause and move.** `taco spawn pause executive`, `resume executive` and
-`move executive`, run on `main` from a pane that is not yours, act on you
-and your units first, then run the same verb in each `loop` line's
-checkout, from that pane, which is not that loop's executive (§8). A loop
-paused is no `GONE`; you are asked to pause: name the command to the
-developer, as you cannot end yourself.
+`move executive`, run on `main` (pause from your own pane too; move and
+resume from a pane that is not yours), act on you and your units first,
+then run the same verb in each `loop` line's checkout, from that pane,
+which is not that loop's executive (§8). A loop paused is no `GONE`; asked
+to pause, run the pause yourself.
 
 **The end.** With no `loop` line left: a run's executive before its X.1
 continues to it; at its X.1, or as `/executive conduct`, it chains by

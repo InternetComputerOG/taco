@@ -1023,7 +1023,9 @@ func runBoard(root, r string) string {
 // loop's run/<id> and a live parallel unit's unit/… are checked out in a
 // linked worktree (every entry of the list but the first). spawn's
 // precondition refuses the same. A branch whose merge into main changes
-// nothing (a squash-merged one) is not stray.
+// nothing (a squash-merged one) is not stray. remotes reads origin/run/ and
+// origin/unit/ alone, the branches a run pushes: one the run never made (a
+// cloud task's) is not its to merge or drop (H.2).
 func strays(r, br, cb string) []string {
 	var loops, units []string
 	n := 0
@@ -1055,6 +1057,9 @@ func strays(r, br, cb string) []string {
 	}{{"branches", "refs/heads", okb}, {"remotes", "refs/remotes", okr}} {
 		var stray []string
 		for _, b := range strings.Fields(gitOut(r, "for-each-ref", "--format=%(refname:short)", k.refs)) {
+			if k.refs == "refs/remotes" && !strings.HasPrefix(b, "origin/run/") && !strings.HasPrefix(b, "origin/unit/") {
+				continue
+			}
 			if !k.ok[b] && (mt == "" || gitOut(r, "merge-tree", "--write-tree", "main", b) != mt) {
 				stray = append(stray, b)
 			}

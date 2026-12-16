@@ -1380,11 +1380,6 @@ func TestSpawnPauseResume(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "w1:p9")
 	live(t, s, "t-executive-r0", "w1 w1:p1 "+d)
 	live(t, s, "t-u-1", "w1 w1:p3")
-	t.Setenv("CLAUDE_CODE_SESSION_ID", esid)
-	if code, out, _ := call(t, d, "spawn", "pause", "executive"); code != exitFail || !strings.Contains(out, "is this call's caller") {
-		t.Fatalf("from the executive: %d %q", code, out)
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	if code, out, _ := call(t, d, "spawn", "resume", "executive"); code != exitUsage {
 		t.Fatalf("resume of a run not paused: %d %q", code, out)
 	}
@@ -1438,6 +1433,54 @@ func TestSpawnPauseResume(t *testing.T) {
 	}
 	if hd, _ := header(d); hd["paused"] != "" || hd["sid"] != esid {
 		t.Errorf("the mark cleared: %q", hd)
+	}
+}
+
+// H.1: the executive's own pause ends its units in the call and itself
+// after it, by a detached taco end; every sid is kept and the resume
+// restores the units and the executive.
+func TestSpawnPauseFromTheExecutive(t *testing.T) {
+	d, s := waitFix(t)
+	const esid = "22222222-3333-4444-8555-666666666666"
+	inv := filepath.Join(d, "work", "scratch", "executive.md")
+	b, _ := os.ReadFile(inv)
+	write(t, inv, strings.Replace(string(b), "t-executive-r0 x ", "t-executive-r0 "+esid+" ", 1), 0o644)
+	write(t, filepath.Join(d, "work", "scratch", "kickoff-U.1.md"), "k\n", 0o644)
+	live(t, s, "t-executive-r0", "w1 w1:p1 "+d)
+	live(t, s, "t-u-1", "w1 w1:p3")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", esid)
+	var ended []string
+	was := startSelfEnd
+	startSelfEnd = func(root, name, pane string) error { ended = append(ended, name, pane); return nil }
+	t.Cleanup(func() { startSelfEnd = was })
+	code, out, _ := call(t, d, "spawn", "pause", "executive")
+	if code != exitOK || strings.Contains(out, "OK end t-executive-r0") || !strings.Contains(out, "OK end t-u-1 pane=w1:p3\n") ||
+		!strings.HasSuffix(out, "OK pause executive=t-executive-r0 units=U.1: taco spawn resume executive resumes each by its sid\n") {
+		t.Fatalf("the executive's own pause: %d %q", code, out)
+	}
+	if strings.Join(ended, " ") != "t-executive-r0 w1:p1" {
+		t.Fatalf("the executive's own end, detached: %q", ended)
+	}
+	if l := u1Line(t, d); l == nil || l[3] != coordSID || l[6] != "paused" {
+		t.Fatalf("the unit's line kept, paused, its sid kept: %q", l)
+	}
+	if hd, _ := header(d); hd["paused"] == "" || hd["sid"] != esid {
+		t.Fatalf("the header marked, its sid kept: %q", hd)
+	}
+	os.Remove(filepath.Join(s, "live", "t-executive-r0")) // the detached end ran
+	t.Setenv("HERDR_PANE_ID", "w1:p9")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	os.Remove(filepath.Join(s, "prompts"))
+	code, out, _ = call(t, d, "spawn", "resume", "executive")
+	if code != exitOK || !strings.Contains(out, "OK spawn t-u-1 ") || !strings.HasSuffix(out, "OK resume executive=t-executive-r0 units=U.1\n") {
+		t.Fatalf("the resume: %d %q", code, out)
+	}
+	if l := u1Line(t, d); l == nil || l[3] != coordSID || l[6] != "work" {
+		t.Errorf("the unit resumed by its sid: %q", l)
+	}
+	if a := startArgs(t, s); next(a, "--resume") != esid || next(a, "--name") != "t-executive-r0" {
+		t.Errorf("the executive resumed under its name: %q", a)
 	}
 }
 

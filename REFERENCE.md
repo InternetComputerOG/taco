@@ -757,7 +757,11 @@ it fills the store and moves nothing; a relative `XDG_DATA_HOME` is refused.
   inside another board's stage (`TACO_BOARD_SLOT` set) take no slot.
 - each project stage runs in a process group of its own; a board stopped by
   SIGTERM, SIGINT or SIGHUP kills that group before it exits, so no stage runs
-  on into the next board.
+  on into the next board. When a stage's bash exits, by any means, the board
+  SIGKILLs what remains of its group (a dev server it started in the
+  background), so nothing a stage leaves outlives it; the stage's result is
+  its bash's exit alone. A process that leaves the group (`setsid`, its own
+  group) is the stage's to stop.
 - the run id is `<UTC>-<pid>-<tree12>`, the tree as `git add -A` would stage
   it; a second run in one process within a second takes the next second, so
   in-process runs (the Stop gate's) never share an id or a kept log. The whole output goes to `work/scratch/verify.log` (a full run) or
@@ -1106,9 +1110,12 @@ passes `--remote-control <name>`.
   refused), `taco wait` prints `PAUSED <name> since=<time>` and exits, a
   paused line is never `GONE`, a conductor's wait reads a paused loop as no
   `GONE`, and `taco status` prints `PAUSED since=<time>` and each paused
-  line with `last=paused sid=<sid>`. Refused as `move executive` is, from the
-  executive's own session or pane and while a review is live; a second
-  pause ends what is live again.
+  line with `last=paused sid=<sid>`. From the executive's own session or
+  pane it ends the units in the call and the executive after it, by a
+  detached `taco end` that runs once the call has exited (its lines in
+  `work/scratch/pause-end.log`), after a `note:` line saying so; the header
+  keeps its sid. Refused while a review is live; a second pause ends what is
+  live again.
 - `resume executive`: the mark cleared, each paused unit resumed by its own
   `--resume` (as `GONE`'s act), then the executive under its name and sid;
   `OK resume executive=<name> units=<ids|->`, or `FAIL resume … left=<ids>`
@@ -1156,7 +1163,10 @@ spawned · 1 a step failed or it refused · 2 usage, nothing created.
 - the clean-exit checks on checkout `R` (default this one): `fetch`,
   `porcelain` (against `--baseline`), `branch` (`--expect`, default `main`),
   `level`, `branches`, `remotes`, `subject` (`<PREFIX> <unit>: `), `scope`,
-  `board`. There is no tick check. Each reads the unit's own commits (subject
+  `board`. `branches` and `remotes` FAIL on a branch with work main lacks
+  that no live loop or unit holds; `remotes` reads only `origin/run/` and
+  `origin/unit/`, the branches a run pushes, so a branch the run never made
+  (a cloud task's) holds no exit and no spawn. There is no tick check. Each reads the unit's own commits (subject
   `<PREFIX> <unit>:`), not HEAD's alone, so exit can be rerun after a record.
 - `subject` FAILs only when a commit after the unit's newest one touches a
   path that is not a record path (`taco commit`'s list: the header's doc and

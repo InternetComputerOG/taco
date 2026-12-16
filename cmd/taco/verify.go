@@ -436,16 +436,27 @@ func (b *board) corpus(w io.Writer) int {
 // bash runs at the root with no stdin, so a stage that would prompt fails
 // instead of hanging the board. The stage is a process group of its own,
 // killed whole when the board is signalled, so it cannot run on into the next
-// board; a board inside it takes no machine slot (this one holds it).
+// board, and when bash exits, so nothing it started in the background outlives
+// it (harness-parent #26); its result is bash's exit alone. Its output is a pipe
+// the board reads, so a leftover holding it does not hold the board. A board
+// inside it takes no machine slot (this one holds it).
 func (b *board) bash(w io.Writer, args ...string) int {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		fmt.Fprintf(w, "bash: %v\n", err)
+		return 1
+	}
+	copied := make(chan struct{})
+	go func() { io.Copy(w, pr); pr.Close(); close(copied) }()
 	c := exec.Command("bash", args...)
-	c.Dir, c.Stdout, c.Stderr = b.root, w, w
+	c.Dir, c.Stdout, c.Stderr = b.root, pw, pw
 	c.Env = append(os.Environ(), "TACO_BOARD_SLOT=1")
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	done := make(chan struct{})
-	err := c.Start()
+	err = c.Start()
+	pw.Close()
 	if err == nil {
 		go func() {
 			select {
@@ -457,9 +468,11 @@ func (b *board) bash(w io.Writer, args ...string) int {
 			}
 		}()
 		err = c.Wait()
+		syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 	}
 	signal.Stop(sig)
 	close(done)
+	<-copied
 	var ee *exec.ExitError
 	switch {
 	case err == nil:

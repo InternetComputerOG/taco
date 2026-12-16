@@ -466,6 +466,38 @@ func TestVerifyKilledBoardKillsItsStage(t *testing.T) {
 	}
 }
 
+// A stage's background processes (a dev server it started and never stopped)
+// do not outlive it, whether or not they hold its output, and its result is
+// its own exit's (harness-parent #26).
+func TestVerifyStageLeavesNoProcess(t *testing.T) {
+	root := verifyFixture(t, `[{"name":"quiet","run":"sleep 30 >/dev/null 2>&1 & echo $! > quiet.pid"},`+
+		`{"name":"loud","run":"sleep 30 & echo $! > loud.pid; exit 3"}]`)
+	start := time.Now()
+	code, out, _ := call(t, root, "verify", "--fresh")
+	if code == exitOK || !strings.Contains(out, "loud FAIL") || strings.Contains(out, "quiet FAIL") {
+		t.Errorf("the stages' results changed: exit %d, %q", code, out)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("the board waited %v on a background process holding its stage's output", d)
+	}
+	for _, f := range []string{"quiet.pid", "loud.pid"} {
+		b, _ := os.ReadFile(filepath.Join(root, f))
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		if pid == 0 {
+			t.Fatalf("%s: the stage never started its process", f)
+		}
+		t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+		alive := true
+		for end := time.Now().Add(2 * time.Second); alive && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			st, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+			alive = err == nil && !strings.Contains(string(st), ") Z ")
+		}
+		if alive {
+			t.Errorf("%s: the stage's background process %d outlived the board", f, pid)
+		}
+	}
+}
+
 // Full boards across checkouts share a few machine-wide slots: with every slot
 // held a full board says it waits and runs nothing; a --fast board (the Stop
 // gate's) never waits on them, nor does a board inside another board's stage.
