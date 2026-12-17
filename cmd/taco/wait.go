@@ -1219,11 +1219,12 @@ func nothingToMerge(e, re *env, root, doc, unit string) bool {
 			return false
 		}
 	}
-	at := gitOut(root, "rev-parse", "--short", "origin/main")
+	// Full shas: record drops a short one that is all digits as a number (F54).
+	at := gitOut(root, "rev-parse", "origin/main")
 	var buf bytes.Buffer
 	se := *re
 	se.stdout, se.stderr = &buf, &buf
-	code := cmdRecord(&se, []string{unit, "--evidence", at + " " + gitOut(root, "rev-parse", "--short", "HEAD"), "--log", "nothing to merge: origin/main " + at + " is already in each pushed branch, so no session ran (V126)"})
+	code := cmdRecord(&se, []string{unit, "--evidence", at + " " + gitOut(root, "rev-parse", "HEAD"), "--log", "nothing to merge: origin/main " + at[:min(len(at), 7)] + " is already in each pushed branch, so no session ran (V126)"})
 	for _, ln := range lines(buf.String()) {
 		if strings.HasPrefix(ln, "OK ") {
 			fmt.Fprintln(e.stdout, ln)

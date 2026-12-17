@@ -2737,7 +2737,12 @@ func TestNoMergeInWhenContained(t *testing.T) {
 	hdr := "# executive t-executive-r0 x started=- progress=- refresh=0 handoff=- doc=work/plans/coord.md\n"
 	write(t, inv, hdr, 0o644)
 	// The refusal: origin/main holds a commit the branch lacks: spawned.
+	// F54: origin/main's short sha all digits, which record's evidence
+	// reading drops as a number unless the wait cites the full sha.
 	gitT(t, d, "commit", "-q", "--allow-empty", "-m", "T U.2: on main")
+	for i := 0; strings.ContainsAny(gitOut(d, "rev-parse", "--short", "HEAD"), "abcdef"); i++ {
+		gitT(t, d, "commit", "-q", "--amend", "--allow-empty", "-m", fmt.Sprintf("T U.2: on main %d", i))
+	}
 	gitT(t, d, "push", "-q", "origin", "HEAD:main")
 	gitT(t, d, "reset", "-q", "--hard", "origin/run/x")
 	if _, out, _ := call(t, d, "wait", "--timeout", "0"); !strings.HasPrefix(out, "OK spawn t-x-m-1 ") {
