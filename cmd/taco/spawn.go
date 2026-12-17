@@ -32,6 +32,7 @@ var (
 	unitTiers  = []string{"smartest", "smarter", "common", "quick", "deploy"}
 	unitID     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	sessionID  = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
+	shortID    = regexp.MustCompile(`^[0-9a-fA-F]{8}$`) // tmpDir's name
 	entryCmd   = regexp.MustCompile(`^/[A-Za-z0-9][A-Za-z0-9:._-]*$`)
 	relDir     = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	backticked = regexp.MustCompile("`[A-Za-z0-9._-][A-Za-z0-9._/-]*`")
@@ -1524,13 +1525,20 @@ func sessionTmp(e *env) string {
 	return filepath.Join(c, "taco", "tmp")
 }
 
+// tmpDir is session sid's temp folder, sessionTmp/<its first eight
+// characters>: short, so a Unix socket made under it fits in 108 bytes
+// (Chromium's TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket adds 46).
+func tmpDir(e *env, sid string) string {
+	return filepath.Join(sessionTmp(e), sid[:min(8, len(sid))])
+}
+
 // tmpEnv is one session's temp env: TMPDIR and CLAUDE_CODE_TMPDIR both in
-// its own folder sessionTmp/<sid>, made here, so its tools, tests and task
+// its own folder tmpDir, made here, so its tools, tests and task
 // outputs stay off /tmp and the folder names its owner; and no Python
 // bytecode, so a read-only session that imports a script writes no
 // __pycache__ into the tree. A resume reuses its sid's folder.
 func tmpEnv(e *env, sid string) []string {
-	d := filepath.Join(sessionTmp(e), sid)
+	d := tmpDir(e, sid)
 	os.MkdirAll(d, 0o700)
 	return []string{"TMPDIR=" + d, "CLAUDE_CODE_TMPDIR=" + d, "PYTHONDONTWRITEBYTECODE=1"}
 }

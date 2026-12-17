@@ -122,7 +122,7 @@ steps by hand, are in Install and first run, in full, below.
   what is next.
 - The automatic review and refresh: every 20 cleared units (`refresh_units`
   in `.claude/project.json`, 0 off), when the executive's context reaches
-  `refresh_context` (200000 tokens, 0 off) and after each phase marked `Refresh:`,
+  `refresh_context` (400000 tokens, 0 off) and after each phase marked `Refresh:`,
   `taco wait` starts a fresh architect. It rereads your intent, measures what
   runs, adapts the plan and hands it to a fresh executive, and the two older
   sessions are ended. The rules: Driver, "The review and refresh".
@@ -844,7 +844,8 @@ project's own workspace.
   a new id (`--resume <sid>` under `--resume`), then one `--settings` JSON
   holding the role's style (`executive`, `architect`, a unit tier's
   `Concise`) and the hand start's temp env: `TMPDIR` and `CLAUDE_CODE_TMPDIR`
-  both `${XDG_CACHE_HOME:-~/.cache}/taco/tmp/<sid>`, made by this command,
+  both `${XDG_CACHE_HOME:-~/.cache}/taco/tmp/<sid8>` (the sid's first eight
+  characters, as `taco spawn`'s), made by this command,
   and `PYTHONDONTWRITEBYTECODE=1`, as `taco spawn` gives its tabs. Claude
   Code applies that env to the session's own process (task outputs,
   scratchpad), its Bash and its subagents. A project's settings `env` cannot
@@ -903,7 +904,10 @@ project's own workspace.
   (skipped under `--resume`). The unit's tab gets `TACO_ROOT=<this root>`,
   so its commit and Stop read this inventory from a child or a worktree;
   `TMPDIR` and `CLAUDE_CODE_TMPDIR` both
-  `${XDG_CACHE_HOME:-~/.cache}/taco/tmp/<sid>`, the session's own folder
+  `${XDG_CACHE_HOME:-~/.cache}/taco/tmp/<sid8>`, the session's own folder
+  named by its sid's first eight characters, short so a Unix socket a tool
+  makes under it fits the 108-byte limit (Chromium's `SingletonSocket`, under
+  Playwright, aborted at startup in a whole-sid folder)
   (a resume reuses its sid's), so its tools, tests, task outputs and
   scratchpad sit on disk, off `/tmp`, which is often a tmpfs; and
   `PYTHONDONTWRITEBYTECODE=1`, so a read-only session that imports a script
@@ -1383,8 +1387,18 @@ spawned · 1 a step failed or it refused · 2 usage, nothing created.
   exited, within 20 s). A pane closed while the session still ran killed its
   `SessionEnd` hook before it wrote. It acts only on
   a session in this checkout's scope, a loop's (`--scope`, from `main`) or a
-  coordinated child's idle session (`--child`, from `main`). It types
-  nothing into the pane, reads no screen and presses no key, so no dialog
+  coordinated child's idle session (`--child`, from `main`). First it
+  waits while the pane's input box holds an unsent draft changed within 5
+  minutes (the developer typing there; harness-parent ship H.4), printing
+  once `WAIT draft pane=<pane>: …` with the why: until the box is empty
+  (sent or cleared) or the draft has stood unchanged 5 minutes. herdr
+  exposes no input field nor its change time, so the visible screen is read
+  (the `❯` row under a rule, to the next rule; the empty box's `Try "…"`
+  hint is no draft) and a draft first seen counts as just changed. The same
+  wait holds a review architect's pane close (`spawn refresh …`, a fresh
+  executive's `endReview`) and a `handoff=` pane's close, so it covers the
+  refresh, pause, move, a held or stuck unit's restart and an exit. It types
+  nothing into the pane and presses no key, so no dialog
   stops it or takes its keys: a plan dialog is not approved, and a session
   with background work ends with that work stopped. Claude Code still runs
   its `SessionEnd` hooks and keeps the transcript, so `--resume` of the sid
@@ -1454,7 +1468,7 @@ spawned · 1 a step failed or it refused · 2 usage, nothing created.
   `${XDG_CACHE_HOME:-~/.cache}/taco/tmp` that nothing in has changed for 10
   days (the developer's age, systemd's own for `/tmp`). The bounds, each a
   check, shared with `taco exit --end` and `taco teardown` (which skip the
-  age): a real folder named by a session id (not a link, not the shared
+  age): a real folder named by a session id or its first eight characters (not a link, not the shared
   `claude-<uid>/` from before the per-session folders); no running process
   has an env value or its cwd in it, or the session's id in its argv (a hand
   start's env comes from its settings, which `/proc` does not show; read
@@ -1741,7 +1755,11 @@ One reader reads a run doc for every command (`next`, `kickoff`, `exit`,
   names; each session the header's `handoff=` names, not the header's own
   name, the kick-off architect, is ended by `taco end`'s path once it is not
   working, its last screen saved first, its `OK end …` printed and its entry
-  dropped; an entry that is a pane id is read once to
+  dropped, then each message the developer typed into it at or after the
+  hand-off (the header's `started=`; its transcript's user prompts) is
+  prompted to the header's session, `OK forward <old> -> <name>: <n>
+  message` (H.4: a message sent to the old executive or the architect
+  reaches the session that drives the run); an entry that is a pane id is read once to
   `work/scratch/last-<pane>.txt` and closed (`OK close <pane>`) while its cwd
   is this project's and its workspace the home or a loop's, else dropped
   untouched; a gone or foreign name is dropped; one whose end fails stays,
@@ -2019,7 +2037,7 @@ One reader reads a run doc for every command (`next`, `kickoff`, `exit`,
   unticked; `context`, `taco wait`'s when the executive's last context (its
   log's last `tokens` record's `ctx`, or its transcript's last usage when it
   has acted since) is at `refresh_context` (`.claude/project.json`; absent
-  200000, 0 off, which turns off the context alone; a claim drops it as it
+  400000, 0 off, which turns off the context alone; a claim drops it as it
   drops `count`); `asked`, `taco wait --refresh`'s, which marks it beside the live wait
   and returns (`OK refresh asked: …`; `FAIL refresh: …` with nothing left to
   review). A fresh executive's header starts at `cleared=0` with no `due=`; a

@@ -242,7 +242,8 @@ func TestRefreshContext(t *testing.T) {
 	}{
 		{"at the line", "1000", 1000, "", "context"},
 		{"below the line", "1000", 999, "", ""},
-		{"absent is 200000", "", 200000, "", "context"},
+		{"absent is 400000", "", 400000, "", "context"},
+		{"absent, below 400000", "", 399999, "", ""},
 		{"off at 0", "0", 900000, "", ""},
 		{"context alone, the count off", "1000,0", 1000, "cleared=40", "context"},
 		{"the count alone, context off", "0,1", 900000, "cleared=1 due=count", "count"},

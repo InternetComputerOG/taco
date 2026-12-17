@@ -99,7 +99,7 @@ are no progress.
   `cleared=` reaches `refresh_units` (`.claude/project.json`; absent 20, 0
   turns the count off; with five or fewer units left in the phase, at that
   phase's end), once your last context (the `tokens` record's `ctx`) is at
-  `refresh_context` (absent 200000, 0 turns it off; each trigger switches
+  `refresh_context` (absent 400000, 0 turns it off; each trigger switches
   alone), so a long run refreshes instead of compacting, after a phase
   mark, or when the developer asked
   (`/request-review-and-refresh`). It reviews the run from the developer's

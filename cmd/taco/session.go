@@ -97,9 +97,7 @@ func sessionFlags(root, role string) ([]string, error) {
 	}
 	f := []string{"--model", model, "--effort", effort, "--permission-mode", mode}
 	switch role {
-	case "executive":
-		return append(f, "--autocompact", "300000"), nil
-	case "architect":
+	case "executive", "architect":
 		return f, nil
 	}
 	if w, ok := s["window"].(float64); ok && w >= 100000 && w == float64(int64(w)) {

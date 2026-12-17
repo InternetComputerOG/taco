@@ -51,7 +51,7 @@ own risk!**
 
 A Claude session that runs a long build can drift: it can spend a day polishing
 something nobody will ever see. So every 20 finished steps, and when the
-executive's context reaches 200,000 tokens, by itself, TACO stops between two
+executive's context reaches 400,000 tokens, by itself, TACO stops between two
 steps and starts a fresh *architect* (the session that plans)
 that never saw the work. It:
 

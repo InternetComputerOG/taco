@@ -14,7 +14,10 @@ import (
 func tmpFolder(t *testing.T, sid, root string, days int) string {
 	t.Helper()
 	e := &env{getenv: os.Getenv}
-	p := filepath.Join(sessionTmp(e), sid)
+	p := tmpDir(e, sid)
+	if !sessionID.MatchString(sid) {
+		p = filepath.Join(sessionTmp(e), sid)
+	}
 	write(t, filepath.Join(p, "claude-1000", "x", "out.log"), "out\n", 0o600)
 	if root != "" {
 		write(t, logPath(e, root, sid), `{"event":"SessionStart","root":"`+root+`","sid":"`+sid+`"}`+"\n", 0o644)
@@ -22,6 +25,22 @@ func tmpFolder(t *testing.T, sid, root string, days int) string {
 	old := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	filepath.WalkDir(p, func(q string, _ os.DirEntry, _ error) error { return os.Chtimes(q, old, old) })
 	return p
+}
+
+// A session's TMPDIR leaves room for a Unix socket a tool makes under it:
+// Chromium's TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket must fit in
+// 108 bytes with its null, under a home of a usual length (14 bytes).
+func TestTmpSocketFits(t *testing.T) {
+	home := "/" + strings.Repeat("h", 13)
+	e := &env{getenv: func(k string) string { return map[string]string{"HOME": home}[k] }}
+	t.Cleanup(func() { os.RemoveAll(filepath.Join(home, ".cache", "taco")) })
+	for _, kv := range tmpEnv(e, fakeSID("a")) {
+		if d, ok := strings.CutPrefix(kv, "TMPDIR="); ok {
+			if s := d + "/org.chromium.Chromium.UooCgo/SingletonSocket"; len(s) > 107 {
+				t.Errorf("socket path %d bytes: %s", len(s), s)
+			}
+		}
+	}
 }
 
 // fakeSID is a session id whose first eight characters are c repeated.
@@ -48,7 +67,7 @@ func TestTidyBounds(t *testing.T) {
 	ps[recent] = tmpFolder(t, recent, root, 2)
 	ps[nolog] = tmpFolder(t, nolog, "", 11)
 	ps[lost] = tmpFolder(t, lost, filepath.Join(root, "gone"), 11)
-	ps[empty] = filepath.Join(sessionTmp(&env{getenv: os.Getenv}), empty)
+	ps[empty] = filepath.Join(sessionTmp(&env{getenv: os.Getenv}), empty) // a whole-sid folder from before tmpDir
 	os.MkdirAll(ps[empty], 0o700)
 	old := time.Now().Add(-11 * 24 * time.Hour)
 	os.Chtimes(ps[empty], old, old)
@@ -93,22 +112,22 @@ func TestTidyBounds(t *testing.T) {
 		if !exists(ps[sid]) {
 			t.Errorf("%s was removed; want kept (%s)", sid, want)
 		}
-		if !strings.Contains(out, sid+" ("+want) {
+		if !strings.Contains(out, filepath.Base(ps[sid])+" ("+want) {
 			t.Errorf("%s: no %q in %q", sid, want, out)
 		}
 	}
 	if !exists(filepath.Join(outside, "keep.txt")) || !exists(shared) || !strings.Contains(out, "claude-1000 (not a session's folder)") {
 		t.Errorf("a folder outside TACO's tmp or not a session's was touched or not named: %q", out)
 	}
-	if !exists(ps[recent]) || strings.Contains(out, recent) || !strings.HasSuffix(out, "; 1 used within 10 days\n") {
+	if !exists(ps[recent]) || strings.Contains(out, filepath.Base(ps[recent])) || !strings.HasSuffix(out, "; 1 used within 10 days\n") {
 		t.Errorf("a folder used within 10 days is kept and counted, not named: %q", out)
 	}
 	for _, sid := range []string{gone, empty} {
-		if exists(ps[sid]) || !strings.Contains(out, sid+" (") {
+		if exists(ps[sid]) || !strings.Contains(out, filepath.Base(ps[sid])+" (") {
 			t.Errorf("%s was kept or not named: %q", sid, out)
 		}
 	}
-	if !strings.Contains(out, gone+" (4 B)") {
+	if !strings.Contains(out, filepath.Base(ps[gone])+" (4 B)") {
 		t.Errorf("the size of what went: %q", out)
 	}
 	if code, out, _ := call(t, root, "tidy", "extra"); code != exitUsage {

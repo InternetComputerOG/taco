@@ -13,7 +13,7 @@ const sessionsFixture = `{"prefix": "t", "sessions": {"executive": {"model": "cl
 // What the shell script taco session replaced printed for each role of
 // sessionsFixture, captured once when it was ported.
 var sessionShLines = map[string]string{
-	"executive": `--model claude-opus-5-5 --effort medium --permission-mode plan --autocompact 300000`,
+	"executive": `--model claude-opus-5-5 --effort medium --permission-mode plan`,
 	"architect": `--model claude-opus-5-5 --effort high --permission-mode auto`,
 	"smartest":  `--model claude-fable-5-2 --effort high --permission-mode plan --settings '{"outputStyle":"Concise"}'`,
 	"smarter":   `--model claude-opus-5-5 --effort medium --permission-mode auto --settings '{"outputStyle":"Concise"}'`,
@@ -45,6 +45,10 @@ func TestSessionMatchesSessionSh(t *testing.T) {
 	f, err := sessionFlags(p, "common")
 	if err != nil || f[len(f)-1] != `{"outputStyle":"Concise"}` {
 		t.Fatalf("flags %q, %v", f, err)
+	}
+	// H.5: the executive starts with no compaction point of its own.
+	if f, err := sessionFlags(p, "executive"); err != nil || slices.Contains(f, "--autocompact") {
+		t.Errorf("executive flags %q, %v", f, err)
 	}
 }
 

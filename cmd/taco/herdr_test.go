@@ -19,7 +19,8 @@ import (
 // the pane's live agents (it fails while <state>/close-fail exists, and
 // writes <state>/pid-at-close, running or exited, while <state>/pid exists); `pane
 // process-info` gives the last start's sid and <state>/pid; `pane run` logs its
-// command line to <state>/runs. `status --json`
+// command line to <state>/runs; while <state>/draft exists the
+// input box holds its text. `status --json`
 // reads <state>/client-version and server-version (0.9.1 each when absent), a
 // null server while <state>/server-null exists (A6), and fails unparsed while
 // <state>/status-bad exists. It returns the state folder; HERDR_WORKSPACE_ID is w1.
@@ -71,7 +72,8 @@ case "$1 $2" in
   "worktree list") read -r c p < "$S/wt.wL" 2>/dev/null
     echo "{\"result\":{\"worktrees\":[{\"path\":\"${p:-}\",\"open_workspace_id\":\"wL\"}]}}" ;;
   "worktree remove") read -r c p < "$S/wt.wL" || { echo '{"error":{"code":"workspace_not_found"}}'; exit 1; };git -C "$c" worktree remove "$p" >&2 || exit 1; rm -f "$S/wt.wL" ;;
-  "pane read") if [ -f "$S/box-late" ] && [ ! -f "$S/trust" ]; then n=$(cat "$S/box-late")
+  "pane read") [ -f "$S/draft" ] && { printf ' ───\n \342\235\257 %s\n ───\n  ? for shortcuts\n' "$(cat "$S/draft")"; exit 0; } # an unsent draft in the input box
+    if [ -f "$S/box-late" ] && [ ! -f "$S/trust" ]; then n=$(cat "$S/box-late")
       if [ "$n" -gt 0 ]; then echo $((n-1)) > "$S/box-late"; printf 'p4 main \342\235\257 claude --name x\n'; exit 0; fi
       [ -f "$S/stall" ] || { printf '\342\224\200\342\224\200\342\224\200 x \342\224\200\n\342\235\257 Try "x"\n\342\224\200\342\224\200\n'; exit 0; }; fi
     [ -f "$S/stall" ] && { printf ' ───\n \342\235\257 %s\n ───\n  ? for shortcuts\n' "$(tail -n1 "$S/prompts")"; exit 0; }

@@ -385,7 +385,7 @@ func TestLoop(t *testing.T) {
 	// The run's close: a folder of a session that ran in the loop goes, one
 	// of a session on main stays.
 	inLoop, onMain := tmpFolder(t, coordSID, filepath.Join(r3, "par"), 0), tmpFolder(t, fakeSID("9"), par, 0)
-	if code, out, _ = td("r1"); code != exitOK || out != "tmp "+filepath.Dir(inLoop)+": removed "+coordSID+" (4 B); kept none\nOK teardown r1\n" || exists(inLoop) || !exists(onMain) {
+	if code, out, _ = td("r1"); code != exitOK || out != "tmp "+filepath.Dir(inLoop)+": removed "+filepath.Base(inLoop)+" (4 B); kept none\nOK teardown r1\n" || exists(inLoop) || !exists(onMain) {
 		t.Fatalf("teardown: %d %q", code, out)
 	}
 	if exists(r3) || gitOut(par, "branch", "--list", "run/r1") != "" || gitOut(kid, "branch", "--list", "run/r1") != "" {

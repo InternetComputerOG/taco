@@ -267,3 +267,42 @@ func TestEndDropsArchitectSettings(t *testing.T) {
 		t.Fatalf("after OK end the architect's runtime settings file is left: %s", sf)
 	}
 }
+
+// H.4 (a): no end closes a pane whose input box holds an unsent draft
+// changed within draftQuiet; it waits, says why, and goes on once the draft
+// is sent or cleared, or has stood unchanged for draftQuiet.
+func TestEndWaitsForDraft(t *testing.T) {
+	isolate(t)
+	s := stubHerdr(t)
+	f := endFixture(t, "main", "")
+	oq, op := draftQuiet, draftPoll
+	draftPoll = 10 * time.Millisecond
+	t.Cleanup(func() { draftQuiet, draftPoll = oq, op })
+	draft := filepath.Join(s, "draft")
+	// cleared (sent) while the end waits: it goes on at once
+	draftQuiet = time.Hour
+	live(t, s, "t-e-1", "w1 w1:p7")
+	write(t, draft, "half a message", 0o644)
+	go func() { time.Sleep(150 * time.Millisecond); os.Remove(draft) }()
+	t0 := time.Now()
+	code, out, _ := call(t, f, "end", "t-e-1", "w1:p7")
+	if code != exitOK || !strings.HasPrefix(out, "WAIT draft pane=w1:p7: ") || !strings.HasSuffix(out, "OK end t-e-1 pane=w1:p7\n") || time.Since(t0) < 150*time.Millisecond {
+		t.Errorf("a draft sent during the wait: %d %q after %s", code, out, time.Since(t0))
+	}
+	// left unchanged: the end goes on after draftQuiet
+	draftQuiet = 200 * time.Millisecond
+	live(t, s, "t-e-1", "w1 w1:p7")
+	write(t, draft, "left behind", 0o644)
+	t0 = time.Now()
+	code, out, _ = call(t, f, "end", "t-e-1", "w1:p7")
+	if code != exitOK || !strings.Contains(out, "WAIT draft pane=w1:p7: ") || time.Since(t0) < 200*time.Millisecond {
+		t.Errorf("a stale draft: %d %q after %s", code, out, time.Since(t0))
+	}
+	// the empty box's hint is no draft
+	os.Remove(draft)
+	write(t, draft, `Try "fix lint errors"`, 0o644)
+	live(t, s, "t-e-1", "w1 w1:p7")
+	if code, out, _ = call(t, f, "end", "t-e-1", "w1:p7"); code != exitOK || out != "OK end t-e-1 pane=w1:p7\n" {
+		t.Errorf("the hint: %d %q", code, out)
+	}
+}

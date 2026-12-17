@@ -1059,6 +1059,37 @@ func TestWaitEndsHandoff(t *testing.T) {
 	}
 }
 
+// H.4 (b): a message the developer sent a handed-off session after the
+// hand-off (the header's started=) reaches the session driving the run once
+// that one is ended; one sent before it, or a tool result, does not.
+func TestWaitHandoffForwardsMessage(t *testing.T) {
+	d, s := waitFix(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	inv := filepath.Join(d, "work", "scratch", "executive.md")
+	b, _ := os.ReadFile(inv)
+	write(t, inv, regexp.MustCompile(`handoff=\S*`).ReplaceAllString(strings.Replace(string(b), "started=-", "started="+time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05Z"), 1), "handoff=t-architect"), 0o644)
+	hd, _ := header(d)
+	write(t, filepath.Join(s, "status-t-u-1"), "working", 0o644)
+	live(t, s, "t-architect", "w1 w1:p2")
+	sid := "11111111-2222-4333-8444-555555555555"
+	write(t, filepath.Join(s, "start.args"), "agent\nstart\n--session-id\n"+sid+"\n", 0o644)
+	rec := func(ts string, content any) string {
+		b, _ := json.Marshal(map[string]any{"type": "user", "timestamp": ts, "message": map[string]any{"role": "user", "content": content}})
+		return string(b) + "\n"
+	}
+	write(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p", sid+".jsonl"),
+		rec("2000-01-01T00:00:00Z", "before the hand-off")+
+			rec(time.Now().UTC().Format(time.RFC3339), []map[string]string{{"type": "tool_result", "content": "x"}})+
+			rec(time.Now().UTC().Format(time.RFC3339), "please also check the docs"), 0o644)
+	if code, out := waitCall(t, d, "--timeout", "0"); code != exitOK || !strings.Contains(out, "OK end t-architect pane=w1:p2\n") || !strings.Contains(out, "OK forward t-architect -> "+hd["name"]+": 1 message\n") {
+		t.Errorf("wait: %d %q", code, out)
+	}
+	p, _ := os.ReadFile(filepath.Join(s, "prompts"))
+	if !strings.Contains(string(p), "please also check the docs") || strings.Contains(string(p), "before the hand-off") {
+		t.Errorf("prompts %q", p)
+	}
+}
+
 // R.2 (F22, F29): no pane outlives its unit. A handoff= pane (a failed
 // start's tab) is read once and closed, never another project's; an idle
 // session of this project with no line is swept into handoff= and ended,

@@ -97,10 +97,10 @@ After a compaction or a restart: reread `CLAUDE.md` and this skill, then
 `taco status`. A unit whose `last=` is not `work` holds a standing event: act
 on it, then `taco wait`. A restart by `taco spawn … --resume`
 names your pane itself. Never edit the state file: `taco wait` settles it.
-**A paused run.** The developer pauses the run by `taco spawn pause
-executive` from another pane (a session cannot end itself, so asked to
-pause, name that command to the developer): it ends you and each unit, their
-lines kept at `last=paused` with their sids, and `taco status` prints
+**A paused run.** Asked to pause, run `taco spawn pause executive` yourself
+(the developer may run it from another pane): it ends each unit, their lines
+kept at `last=paused` with their sids, then you, by a detached `taco end`
+once your call returns, your sid kept on the header; `taco status` prints
 `PAUSED`. A `taco wait` that prints `PAUSED` is the end of your turn, with no
 re-arm. `taco spawn resume executive` resumes each unit by its sid, then
 you, prompted to redo this step.

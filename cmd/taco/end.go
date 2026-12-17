@@ -161,6 +161,7 @@ func endSession(e *env, args []string, keepLine bool) int {
 	// are read first: the runtime files go by the session's own sid, whether a
 	// line holds it or not (an architect's start has none), and the pid
 	// confirms it gone.
+	draftWait(e, pane)
 	sid, pid := paneSession(e, pane)
 	if pid > 0 && syscall.Kill(pid, syscall.SIGTERM) == nil {
 		for end := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil && time.Now().Before(end); {
@@ -189,6 +190,79 @@ func endSession(e *env, args []string, keepLine bool) int {
 	}
 	fmt.Fprintf(e.stdout, "OK end %s pane=%s\n", name, pane)
 	return exitOK
+}
+
+// draftQuiet is how long a draft in a pane's input box stands unchanged
+// before an end goes on past it; draftPoll the read between (vars, so the
+// tests wait less). draftSeen keeps each pane's draft and when this process
+// saw it change, so a second check of one pane does not restart its clock.
+var (
+	draftQuiet = 5 * time.Minute
+	draftPoll  = 2 * time.Second
+	draftSeen  = map[string]struct {
+		text string
+		at   time.Time
+	}{}
+)
+
+// inputDraft is the unsent text in Claude's input box on pane's visible
+// screen: the `❯` row right under a rule and the rows down to the next rule.
+// herdr exposes no input field nor its change time (H.4), so the screen is
+// read. "" for no box, an empty one, or its `Try "…"` hint.
+func inputDraft(e *env, pane string) string {
+	scr, err := herdr(e, "pane", "read", pane, "--source", "visible")
+	if err != nil {
+		return ""
+	}
+	ls := strings.Split(scr, "\n")
+	for i := len(ls) - 1; i > 0; i-- {
+		row, ok := strings.CutPrefix(strings.TrimSpace(ls[i]), "❯")
+		if !ok || !strings.HasPrefix(strings.TrimSpace(ls[i-1]), "─") {
+			continue
+		}
+		d := []string{row}
+		for _, l := range ls[i+1:] {
+			if strings.HasPrefix(strings.TrimSpace(l), "─") {
+				break
+			}
+			d = append(d, l)
+		}
+		s := strings.TrimSpace(strings.Join(d, "\n"))
+		if strings.HasPrefix(s, `Try "`) && strings.HasSuffix(s, `"`) && !strings.Contains(s, "\n") {
+			return ""
+		}
+		return s
+	}
+	return ""
+}
+
+// draftWait holds an act that ends or closes pane while its input box holds
+// a draft changed within draftQuiet (H.4: the developer typing in it), and
+// says why once. A draft first seen counts as just changed: herdr gives no
+// change time. It returns once the box is empty (sent or cleared) or the
+// draft has stood unchanged for draftQuiet.
+func draftWait(e *env, pane string) {
+	told := false
+	for {
+		d := inputDraft(e, pane)
+		if d == "" {
+			delete(draftSeen, pane)
+			return
+		}
+		s, ok := draftSeen[pane]
+		if !ok || s.text != d {
+			s.text, s.at = d, time.Now()
+			draftSeen[pane] = s
+		}
+		if time.Since(s.at) >= draftQuiet {
+			return
+		}
+		if !told {
+			fmt.Fprintf(e.stdout, "WAIT draft pane=%s: its input box holds an unsent message changed %s ago; the end waits until it is sent or cleared, or left unchanged %s\n", pane, time.Since(s.at).Round(time.Second), draftQuiet)
+			told = true
+		}
+		time.Sleep(draftPoll)
+	}
 }
 
 // paneSession is the sid (its --session-id or --resume) and pid of the
@@ -221,7 +295,7 @@ func paneSession(e *env, pane string) (string, int) {
 // N, systemd's own age for /tmp.
 const tidyDays = 10
 
-// dropTmp removes the temp folders (sessionTmp/<sid>) of the sessions in
+// dropTmp removes the temp folders (tmpDir, or a full-sid one from before it) of the sessions in
 // owners, each mapped to the project root its records and docs are read in
 // ("" when no log names one), and prints one line naming what went and what
 // was kept and why. A folder goes only when every bound holds, each a check:
@@ -244,7 +318,10 @@ func dropTmp(e *env, owners map[string]string, age time.Duration) {
 		p := filepath.Join(dir, sid)
 		fi, err := os.Lstat(p)
 		if err != nil {
-			continue
+			p = tmpDir(e, sid)
+			if fi, err = os.Lstat(p); err != nil {
+				continue
+			}
 		}
 		why, size := keepTmp(p, sid, owners[sid], fi, age, users, recs, docs)
 		if why == "" {
@@ -273,13 +350,14 @@ func dropTmp(e *env, owners map[string]string, age time.Duration) {
 // keepTmp is why folder p of session sid stays, "" when it may go, and the
 // bytes it holds.
 func keepTmp(p, sid, root string, fi os.FileInfo, age time.Duration, users map[string]int, recs, docs map[string]string) (string, int64) {
-	if !sessionID.MatchString(sid) || filepath.Base(p) != sid {
+	name := filepath.Base(p)
+	if !(sessionID.MatchString(sid) || shortID.MatchString(sid)) || (name != sid && name != sid[:8]) {
 		return "not a session's folder", 0
 	}
 	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return "not a folder TACO made", 0
 	}
-	if pid, ok := users[sid]; ok {
+	if pid, ok := users[name]; ok {
 		return fmt.Sprintf("in use by pid %d", pid), 0
 	}
 	var size int64
@@ -357,7 +435,7 @@ func tmpUsers(dir string) map[string]int {
 		a, _ := os.ReadFile(filepath.Join("/proc", d.Name(), "cmdline"))
 		for _, arg := range strings.Split(string(a), "\x00") {
 			if sessionID.MatchString(arg) {
-				users[arg] = pid
+				users[arg], users[arg[:8]] = pid, pid
 			}
 		}
 	}
@@ -404,7 +482,8 @@ func workDocs(root string) string {
 	return b.String()
 }
 
-// tmpOwners maps each folder under sessionTmp to the root its session's
+// tmpOwners maps each folder under sessionTmp (a sid's first eight
+// characters, or a whole sid from before tmpDir) to the root its session's
 // log names ("" when no log does).
 func tmpOwners(e *env) map[string]string {
 	owners := map[string]string{}
@@ -419,10 +498,11 @@ func tmpOwners(e *env) map[string]string {
 			fs, _ := os.ReadDir(filepath.Join(logs, d.Name()))
 			for _, f := range fs {
 				sid, ok := strings.CutSuffix(f.Name(), ".jsonl")
-				if r, in := owners[sid]; !ok || !in || r != "" {
-					continue
+				for _, k := range []string{sid, sid[:min(8, len(sid))]} {
+					if r, in := owners[k]; ok && in && r == "" {
+						owners[k] = logRoot(filepath.Join(logs, d.Name(), f.Name()))
+					}
 				}
-				owners[sid] = logRoot(filepath.Join(logs, d.Name(), f.Name()))
 			}
 		}
 	}

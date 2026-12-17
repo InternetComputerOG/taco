@@ -46,7 +46,7 @@ func TestSpawnTempFolderPerSessionNoBytecode(t *testing.T) {
 	if code != exitOK || m == nil {
 		t.Fatalf("spawn: %d %q", code, out)
 	}
-	d := filepath.Join(cache, "taco", "tmp", m[1])
+	d := filepath.Join(cache, "taco", "tmp", m[1][:8])
 	b, _ := os.ReadFile(filepath.Join(s, "tab.args"))
 	for _, kv := range []string{"TMPDIR=" + d, "CLAUDE_CODE_TMPDIR=" + d, "PYTHONDONTWRITEBYTECODE=1"} {
 		if !strings.Contains(string(b), "--env\n"+kv+"\n") {
@@ -95,7 +95,7 @@ func TestSessionHandStartTempEnv(t *testing.T) {
 			Env         map[string]string `json:"env"`
 			OutputStyle string            `json:"outputStyle"`
 		}
-		d := filepath.Join(cache, "taco", "tmp", m[2])
+		d := filepath.Join(cache, "taco", "tmp", m[2][:8])
 		if err := json.Unmarshal([]byte(js), &st); err != nil || st.OutputStyle != c.style || st.Env["TMPDIR"] != d || st.Env["CLAUDE_CODE_TMPDIR"] != d || st.Env["PYTHONDONTWRITEBYTECODE"] != "1" || !isDir(d) {
 			t.Errorf("%v: settings %q (%v), want style %s and env in %s", args, js, err, c.style, d)
 		}

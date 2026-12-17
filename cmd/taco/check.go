@@ -596,7 +596,7 @@ func (c *checker) project() {
 	for _, k := range [][2]string{
 		{"no_progress_hours", "it must be a whole number of hours (0 turns the executive's no-progress stop off, absent is 3)"},
 		{"refresh_units", "it must be a whole number of cleared units (0 turns the count's review and refresh off, absent is 20)"},
-		{"refresh_context", "it must be a whole number of tokens of the executive's context (0 turns the context's review and refresh off, absent is 200000)"},
+		{"refresh_context", "it must be a whole number of tokens of the executive's context (0 turns the context's review and refresh off, absent is 400000)"},
 	} {
 		raw, ok := pj[k[0]]
 		var v any
@@ -701,12 +701,12 @@ func (c *checker) sessions(pj map[string]json.RawMessage) {
 		case h && s.Mode == "plan":
 			c.r.fail(P, fmt.Sprintf("`sessions.%s.headless` is true on mode plan; a headless session has no ExitPlanMode, so its plan never runs: auto, or interactive", role))
 		}
-		// a unit tier's window is its --autocompact; the executive's is fixed at 300000.
+		// a unit tier's window is its --autocompact; the executive and architect take none.
 		if s.Window != nil {
 			w, num := s.Window.(float64)
 			switch {
 			case role == "executive" || role == "architect":
-				c.r.fail(P, fmt.Sprintf("`sessions.%s.window` is set; only a unit tier takes a window (the executive's is fixed at 300000, the architect has none)", role))
+				c.r.fail(P, fmt.Sprintf("`sessions.%s.window` is set; only a unit tier takes a window (the executive and architect have none)", role))
 			case !num || w < 100000 || w != float64(int64(w)):
 				c.r.fail(P, fmt.Sprintf("`sessions.%s.window` is %v; a whole number of tokens, at least 100000 (Claude Code's least --autocompact), the unit's --autocompact (absent is none)", role, s.Window))
 			}

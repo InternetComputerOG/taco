@@ -2289,6 +2289,7 @@ func endHandoff(e *env, root string, hd map[string]string) string {
 			case q.Agent != "" && q.Status == "working":
 				retry = true
 			default:
+				draftWait(e, n)
 				scr, _ := herdr(e, "pane", "read", n, "--source", "recent")
 				os.WriteFile(filepath.Join(root, "work", "scratch", "last-"+strings.ReplaceAll(n, ":", "-")+".txt"), []byte(scr+"\n"), 0o644)
 				if out, err := herdr(e, "pane", "close", n); err != nil {
@@ -2310,8 +2311,11 @@ func endHandoff(e *env, root string, hd map[string]string) string {
 				// R.1 (F20): its last screen, read before the end; names repeat
 				// across runs, so a file left by an earlier run is replaced.
 				os.WriteFile(filepath.Join(root, "work", "scratch", "last-"+n+".txt"), []byte(lastMessage(e, "", a.Pane)), 0o644)
+				draftWait(e, a.Pane) // here, so its line is not held in buf
+				sid, _ := paneSession(e, a.Pane)
 				if cmdEnd(&env{e.stdin, &buf, &buf, root, e.getenv}, []string{n, a.Pane}) == exitOK {
 					fmt.Fprint(e.stdout, buf.String())
+					forwardSent(e, n, sid, hd["name"], hd["started"])
 				} else {
 					retry, why = true, lastNonEmpty(buf.String())
 				}
@@ -2335,6 +2339,48 @@ func endHandoff(e *env, root string, hd map[string]string) string {
 		})
 	}
 	return ev
+}
+
+// forwardSent prompts to, the session driving the run, each message the
+// developer typed into from's session sid at or after since (the hand-off:
+// the header's started=), which ended it (H.4): the turn it began there is
+// lost with it.
+func forwardSent(e *env, from, sid, to, since string) {
+	t0, err := time.Parse("2006-01-02T15:04:05Z", since)
+	if err != nil || to == "" || !sessionID.MatchString(sid) {
+		return
+	}
+	conf := e.getenv("CLAUDE_CONFIG_DIR")
+	if conf == "" {
+		conf = filepath.Join(e.getenv("HOME"), ".claude")
+	}
+	m, _ := filepath.Glob(filepath.Join(conf, "projects", "*", sid+".jsonl"))
+	var sent []string
+	for _, f := range m {
+		b, _ := os.ReadFile(f)
+		for _, l := range strings.Split(string(b), "\n") {
+			var r struct {
+				Type      string
+				IsMeta    bool
+				Timestamp time.Time
+				Message   struct{ Content json.RawMessage }
+			}
+			var text string
+			if json.Unmarshal([]byte(l), &r) != nil || r.Type != "user" || r.IsMeta || r.Timestamp.Before(t0) || json.Unmarshal(r.Message.Content, &text) != nil || text == "" || strings.HasPrefix(text, "<") {
+				continue
+			}
+			sent = append(sent, text)
+		}
+	}
+	for _, text := range sent {
+		if out, err := herdr(e, "agent", "prompt", to, "The developer sent this to "+from+" after the hand-off, which ended it: "+text); err != nil {
+			fmt.Fprintf(e.stdout, "FAIL forward %s -> %s: %s\n", from, to, out)
+			return
+		}
+	}
+	if len(sent) > 0 {
+		fmt.Fprintf(e.stdout, "OK forward %s -> %s: %d message\n", from, to, len(sent))
+	}
 }
 
 // strayGrace is how long an idle agent of this project with no line stays

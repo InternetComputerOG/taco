@@ -62,12 +62,12 @@ func refreshUnits(root string) int {
 }
 
 // refreshContext is project.json's refresh_context: the executive's context,
-// in tokens, that brings a review (absent is 200000, 0 never).
+// in tokens, that brings a review (absent is 400000, 0 never).
 func refreshContext(root string) int64 {
 	if v, ok := readObj(filepath.Join(root, projectJSON))["refresh_context"].(float64); ok {
 		return int64(v)
 	}
-	return 200000
+	return 400000
 }
 
 // contextDue marks the review due by context when nothing else has and the
@@ -323,6 +323,7 @@ func closeReview(e *env, root string, u []string) string {
 	if gotAgent(raw).Status == "working" && u[6] != "STUCK" && u[6] != "stall" && !atDialog {
 		return u[1] + " is working: taco wait watches it"
 	}
+	draftWait(e, pane)
 	os.WriteFile(filepath.Join(root, "work", "scratch", "last-"+u[1]+".txt"), []byte(lastMessage(e, u[3], pane)), 0o644)
 	if out, err := herdr(e, "pane", "close", pane); err != nil {
 		return "pane close " + pane + ": " + out
